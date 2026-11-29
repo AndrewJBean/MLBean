@@ -9,6 +9,7 @@ from MLBean.modules.transformer_modules import (
   PositionalEncodingConfig,
   MultiHeadAttentionConfig,
   MLPConfig,
+  FFNConfig,
   EncoderBlockConfig,
 )
 from MLBean.modules.conv_pooled_transformer import (
@@ -59,7 +60,7 @@ def get_basic_all_config() -> AllConfig:
         ),
         encoder_block=EncoderBlockConfig(
           multi_head_attention=MultiHeadAttentionConfig(num_heads=num_heads),
-          mlp=MLPConfig(layer_dims=[transformer_dims, transformer_dims]),
+          ffn=FFNConfig(mlp=MLPConfig(layer_dims=[transformer_dims, transformer_dims])),
         ),
         num_layers=num_layers,
         output_layer=OutputLayerConfig(
@@ -68,7 +69,9 @@ def get_basic_all_config() -> AllConfig:
             num_layers=output_layers,
             encoder_block=EncoderBlockConfig(
               multi_head_attention=MultiHeadAttentionConfig(num_heads=num_heads),
-              mlp=MLPConfig(layer_dims=[transformer_dims, transformer_dims]),
+              ffn=FFNConfig(
+                mlp=MLPConfig(layer_dims=[transformer_dims, transformer_dims])
+              ),
             ),
           ),
         ),
