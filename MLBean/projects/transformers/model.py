@@ -1,14 +1,14 @@
 from MLBean.data.dataset import TextDataset
 from MLBean.modules.model_and_loss import (
   ModelAndOffsetLoss,
-  IterModelAndOffsetLoss,
+  LoopedModelAndOffsetLoss,
   LossModelWrapper,
 )
 from MLBean.modules.transformer_modules import (
   RotaryTransformer,
   AutoregressiveTransformer,
 )
-from MLBean.modules.iter_transformer import IterTransformer
+from MLBean.modules.looped_transformer import LoopedTransformer
 
 from MLBean.projects.transformers.all_config import AllConfig
 
@@ -29,10 +29,10 @@ def build_model_and_loss(config: AllConfig, dataset: TextDataset) -> LossModelWr
         pad_token=dataset.pad_token,
       ),
     )
-  elif config.model.iterated is not None:
-    return IterModelAndOffsetLoss(
-      model=IterTransformer(
-        config=config.model.iterated,
+  elif config.model.looped is not None:
+    return LoopedModelAndOffsetLoss(
+      model=LoopedTransformer(
+        config=config.model.looped,
         vocab_size=dataset.vocab_size,
       ),
     )

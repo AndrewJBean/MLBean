@@ -18,7 +18,7 @@ from MLBean.modules.transformer_modules import (
   MultiHeadAttentionConfig,
   EncoderBlockConfig,
 )
-from MLBean.modules.iter_transformer import IterTransformerConfig
+from MLBean.modules.looped_transformer import LoopedTransformerConfig
 from MLBean.training.optimizer import OptimizerConfig, AdamWConfig
 from MLBean.training.trainer import TrainerConfig, CheckpointingConfig, EvalConfig
 
@@ -30,13 +30,13 @@ FLAGS = flags.FLAGS
 
 def setup_flags():
   flags.DEFINE_string("dir", None, "The directory to load checkpoints from")
-  flags.DEFINE_string("model", "rotary", "The model to use: rotary or iterated")
+  flags.DEFINE_string("model", "rotary", "The model to use: rotary, looped, or basic")
   flags.mark_flag_as_required("dir")
 
 
 class ModelConfig(UnionLikeConfig):
   rotary: Optional[RotaryTransformerConfig] = None
-  iterated: Optional[IterTransformerConfig] = None
+  looped: Optional[LoopedTransformerConfig] = None
   basic: Optional[AutoregressiveTransformerConfig] = None
 
 
@@ -51,8 +51,8 @@ class AllConfig(BaseConfig):
 def get_basic_all_config(model: str = "rotary") -> AllConfig:
   if model == "rotary":
     return get_rotary_all_config()
-  elif model == "iterated":
-    return get_iterated_all_config()
+  elif model == "looped":
+    return get_looped_all_config()
   elif model == "basic":
     return get_basic_transformer_all_config()
   else:
@@ -92,16 +92,16 @@ def get_rotary_all_config() -> AllConfig:
   )
 
 
-def get_iterated_all_config() -> AllConfig:
-  emb_dims = 2048
+def get_looped_all_config() -> AllConfig:
+  emb_dims = 1024
   num_heads = 16
   input_layers = 3
-  iter_layers = 4
+  loop_layers = 4
   output_layers = 3
-  num_iters = 5
+  num_loops = 5
   return AllConfig(
     model=ModelConfig(
-      iterated=IterTransformerConfig(
+      looped=LoopedTransformerConfig(
         embedding_dims=emb_dims,
         encoder_block=RotaryEncoderBlockConfig(
           attention=RotaryAttentionConfig(
@@ -111,14 +111,14 @@ def get_iterated_all_config() -> AllConfig:
           ffn=FFNConfig(swiglu=SwiGLUConfig(hidden_dims=(8 * emb_dims) // 3)),
         ),
         input_layers=input_layers,
-        iter_layers=iter_layers,
+        loop_layers=loop_layers,
         output_layers=output_layers,
-        num_iters=num_iters,
+        num_loops=num_loops,
       )
     ),
     training=TrainerConfig(
       num_steps=1_000_000,
-      log_interval=10,
+      log_interval=5,
       eval=EvalConfig(interval=500, steps=100),
       checkpointing=CheckpointingConfig(interval=1000) if platform.system() == "Darwin" else None,
     ),

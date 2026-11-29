@@ -82,7 +82,7 @@ class ModelAndOffsetLoss(LossModelWrapper):
     return {"loss": loss, "labels": labels, "logits": logits}
 
 
-class IterModelAndOffsetLoss(LossModelWrapper):
+class LoopedModelAndOffsetLoss(LossModelWrapper):
   def __init__(
     self, *, model: torch.nn.Module, offset: int = 1, decay: float = 0.5, dropout: float = 0.0
   ):
@@ -91,7 +91,7 @@ class IterModelAndOffsetLoss(LossModelWrapper):
       model: torch.nn.Module where input is tokens: (batch_size, sequence_length)
         and output is list of logits: K x (batch_size, sequence_length, char_vocab_size)
       offset: int, how many characters ahead to predict, default 1
-      decay: float, how much to decay the loss by for each older iteration output
+      decay: float, how much to decay the loss by for each older loop output
     """
     super().__init__()
     self._model = model
