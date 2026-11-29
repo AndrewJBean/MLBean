@@ -7,6 +7,8 @@ from MLBean.configs.config_base import BaseConfig, UnionLikeConfig
 from MLBean.data.dataset import DatasetConfig
 from MLBean.modules.transformer_modules import (
   MLPConfig,
+  SwiGLUConfig,
+  FFNConfig,
   RotaryAttentionConfig,
   RotaryEncoderBlockConfig,
   RotaryTransformerConfig,
@@ -14,7 +16,6 @@ from MLBean.modules.transformer_modules import (
   SinusoidalPositionalEncodingConfig,
   PositionalEncodingConfig,
   MultiHeadAttentionConfig,
-  MLPConfig,
   EncoderBlockConfig,
 )
 from MLBean.modules.iter_transformer import IterTransformerConfig
@@ -69,10 +70,9 @@ def get_rotary_all_config() -> AllConfig:
         encoder_block=RotaryEncoderBlockConfig(
           attention=RotaryAttentionConfig(
             num_heads=num_heads,
-            min_theta=1.0,
-            max_theta=1000.0,
+            rope_theta=10000.0,
           ),
-          mlp=MLPConfig(layer_dims=[emb_dims, emb_dims]),
+          ffn=FFNConfig(swiglu=SwiGLUConfig(hidden_dims=(8 * emb_dims) // 3)),
         ),
         num_layers=num_layers,
       )
@@ -106,10 +106,9 @@ def get_iterated_all_config() -> AllConfig:
         encoder_block=RotaryEncoderBlockConfig(
           attention=RotaryAttentionConfig(
             num_heads=num_heads,
-            min_theta=1.0,
-            max_theta=10000.0,
+            rope_theta=10000.0,
           ),
-          mlp=MLPConfig(layer_dims=[emb_dims, emb_dims]),
+          ffn=FFNConfig(swiglu=SwiGLUConfig(hidden_dims=(8 * emb_dims) // 3)),
         ),
         input_layers=input_layers,
         iter_layers=iter_layers,
@@ -148,7 +147,7 @@ def get_basic_transformer_all_config() -> AllConfig:
         ),
         encoder_block=EncoderBlockConfig(
           multi_head_attention=MultiHeadAttentionConfig(num_heads=num_heads),
-          mlp=MLPConfig(layer_dims=[emb_dims, emb_dims]),
+          ffn=FFNConfig(mlp=MLPConfig(layer_dims=[emb_dims, emb_dims])),
         ),
         num_layers=num_layers,
       ),

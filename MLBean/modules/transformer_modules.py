@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import Optional, Tuple
 import os
 import math
 
@@ -153,13 +153,13 @@ class MultiHeadAttentionKarpathy(torch.nn.Module):
     q = q.view(B, T, self.n_head, C // self.n_head).transpose(1, 2)  # (B, nh, T, hs)
     v = v.view(B, T, self.n_head, C // self.n_head).transpose(1, 2)  # (B, nh, T, hs)
 
-    # causal self-attention; Self-attend: (B, nh, T, hs) x (B, nh, hs, T) -> (B, nh, T, T)
-    att = (q @ k.transpose(-2, -1)) * (1.0 / math.sqrt(k.size(-1)))
-    bias = torch.tril(torch.ones(T, T)).view(1, 1, T, T).to(att.device)
-    att = att.masked_fill(bias == 0, float("-inf"))
-    att = torch.nn.functional.softmax(att, dim=-1)
-    att = self.attn_dropout(att)
-    y = att @ v  # (B, nh, T, T) x (B, nh, T, hs) -> (B, nh, T, hs)
+    y = torch.nn.functional.scaled_dot_product_attention(
+      q,
+      k,
+      v,
+      dropout_p=self.attn_dropout.p if self.training else 0.0,
+      is_causal=True,
+    )
     y = y.transpose(1, 2).contiguous().view(B, T, C)  # re-assemble all head outputs side by side
 
     # output projection
@@ -173,8 +173,7 @@ class RotaryAttentionConfig(BaseConfig):
 
   project keys, queries to kdim
   project values to vdim
-  rotary encode with geometric sequence of frequencies
-  scaled dot product attention
+  apply RoPE (base rope_theta) then scaled_dot_product_attention
   concat heads and project to embedding_dims
   """
 
@@ -182,40 +181,52 @@ class RotaryAttentionConfig(BaseConfig):
   dropout: float = 0.0
   kdim: Optional[int] = None
   vdim: Optional[int] = None
-  min_theta: float
-  max_theta: float
+  rope_theta: float = 10000.0
+  rope_max_seq_len: int = 2048
 
 
-def generate_geometric_sequence(lo, hi, num_values):
-  powers = [i / (num_values - 1) for i in range(num_values)]
-  sequence = [lo * (hi / lo) ** p for p in powers]
-  return sequence
-
-
-def calc_sin_cos(x: torch.Tensor, min_theta, max_theta):
+class RotaryEmbedding(torch.nn.Module):
   """
-  assumes x is a tensor of shape (..., num_tokens, embedding_dim)
+  Standard RoPE with cached cos/sin tables (GPT-NeoX / Llama half-rotation layout).
   """
 
-  t = x.size(-2)
-  d = x.size(-1)
-  assert d % 2 == 0
-  d = d // 2
-  thetas = generate_geometric_sequence(min_theta, max_theta, d)
-  thetas = torch.tensor(thetas, dtype=x.dtype, device=x.device, requires_grad=False)
-  pos = torch.arange(t, device=x.device, dtype=x.dtype, requires_grad=False).unsqueeze(1)
-  pos = pos / thetas
-  return pos.sin(), pos.cos()
+  def __init__(self, head_dim: int, theta: float = 10000.0, max_seq_len: int = 2048):
+    super().__init__()
+    if head_dim % 2 != 0:
+      raise ValueError(f"RoPE head_dim must be even, got {head_dim}")
+    inv_freq = 1.0 / (
+      theta ** (torch.arange(0, head_dim, 2, dtype=torch.float32) / head_dim)
+    )
+    self.register_buffer("inv_freq", inv_freq, persistent=False)
+    self._seq_len_cached = 0
+    self._build_cache(max_seq_len)
+
+  def _build_cache(self, seq_len: int):
+    t = torch.arange(seq_len, device=self.inv_freq.device, dtype=self.inv_freq.dtype)
+    # (T, head_dim/2)
+    freqs = torch.outer(t, self.inv_freq)
+    self.register_buffer("cos_cached", freqs.cos(), persistent=False)
+    self.register_buffer("sin_cached", freqs.sin(), persistent=False)
+    self._seq_len_cached = seq_len
+
+  def forward(self, seq_len: int, dtype: torch.dtype) -> Tuple[torch.Tensor, torch.Tensor]:
+    if seq_len > self._seq_len_cached:
+      self._build_cache(seq_len)
+    return (
+      self.sin_cached[:seq_len].to(dtype=dtype),
+      self.cos_cached[:seq_len].to(dtype=dtype),
+    )
 
 
-def rotary_encode(x: torch.Tensor, sin: torch.Tensor, cos: torch.Tensor):
-  d = x.size(-1)
-  d = d // 2
+def rotary_encode(x: torch.Tensor, sin: torch.Tensor, cos: torch.Tensor) -> torch.Tensor:
+  """Apply RoPE with half-rotation: rotate first/second halves of the head dim."""
+  d = x.size(-1) // 2
   x_hi = x[..., :d]
   x_lo = x[..., d:]
+  # sin/cos: (T, d) -> broadcast over (B, nh, T, d)
   y_lo = x_lo * cos + x_hi * sin
   y_hi = x_hi * cos - x_lo * sin
-  return torch.cat([y_lo, y_hi], axis=-1)
+  return torch.cat([y_lo, y_hi], dim=-1)
 
 
 class RotaryAttention(torch.nn.Module):
@@ -241,9 +252,11 @@ class RotaryAttention(torch.nn.Module):
       assert self.dims % self.num_heads == 0
       self.vdim = self.dims // self.num_heads
 
-    self.min_theta = config.min_theta
-    self.max_theta = config.max_theta
-
+    self.rope = RotaryEmbedding(
+      head_dim=self.kdim,
+      theta=config.rope_theta,
+      max_seq_len=config.rope_max_seq_len,
+    )
     self.in_proj = torch.nn.Linear(dims, (2 * self.kdim + self.vdim) * self.num_heads)
     self.out_proj = torch.nn.Linear(self.num_heads * self.vdim, dims)
     self.attn_dropout = torch.nn.Dropout(config.dropout)
@@ -264,19 +277,17 @@ class RotaryAttention(torch.nn.Module):
     k = k.view(B, T, self.num_heads, self.kdim).transpose(1, 2)  # (B, nh, T, kdim)
     v = v.view(B, T, self.num_heads, self.vdim).transpose(1, 2)  # (B, nh, T, vdim)
 
-    sin, cos = calc_sin_cos(q, self.min_theta, self.max_theta)
+    sin, cos = self.rope(T, dtype=q.dtype)
     q = rotary_encode(q, sin, cos)
     k = rotary_encode(k, sin, cos)
 
-    # (B, nh, T, kdim) x (B, nh, kdim, T) => (B, nh, T(q), T(k))
-    att = (q @ k.transpose(-2, -1)) * (1.0 / math.sqrt(k.size(-1)))
-    # mask out to -inf where key index is greater than query index
-    bias = torch.tril(torch.ones(T, T)).view(1, 1, T, T).to(att.device)
-    att = att.masked_fill(bias == 0, float("-inf"))
-    att = torch.nn.functional.softmax(att, dim=-1)
-    att = self.attn_dropout(att)
-    # (B, nh, T, T) x (B, nh, T, vdim) => (B, nh, T, vdim)
-    y = att @ v
+    y = torch.nn.functional.scaled_dot_product_attention(
+      q,
+      k,
+      v,
+      dropout_p=self.attn_dropout.p if self.training else 0.0,
+      is_causal=True,
+    )
     # (B, nh, T, vdim) -> (B, T, nh, vdim) -> (B, T, nh * vdim)
     y = y.transpose(1, 2).contiguous().view(B, T, -1)
 
@@ -292,6 +303,26 @@ class MLPConfig(BaseConfig):
 
   layer_dims: list[int]
   output_activation: bool = False
+
+
+class SwiGLUConfig(BaseConfig):
+  """
+  Config for a SwiGLU feed-forward block.
+
+  hidden_dims is the inner width (typically ~8/3 of the model dim so parameter
+  count roughly matches a 4x-wide GELU MLP).
+  """
+
+  hidden_dims: int
+
+
+class FFNConfig(UnionLikeConfig):
+  """
+  Feed-forward block config. Exactly one of mlp / swiglu must be set.
+  """
+
+  mlp: Optional[MLPConfig] = None
+  swiglu: Optional[SwiGLUConfig] = None
 
 
 class MLP(torch.nn.Module):
@@ -318,43 +349,67 @@ class MLP(torch.nn.Module):
     return self.mlp(x)
 
 
+class SwiGLU(torch.nn.Module):
+  """
+  SwiGLU feed-forward: down(silu(gate(x)) * up(x)).
+  """
+
+  def __init__(self, config: SwiGLUConfig, dims: int):
+    super().__init__()
+    hidden = config.hidden_dims
+    self.w_gate_up = torch.nn.Linear(dims, 2 * hidden, bias=False)
+    self.w_down = torch.nn.Linear(hidden, dims, bias=False)
+
+  def forward(self, x: torch.Tensor) -> torch.Tensor:
+    gate, up = self.w_gate_up(x).chunk(2, dim=-1)
+    return self.w_down(torch.nn.functional.silu(gate) * up)
+
+
+class FFN(torch.nn.Module):
+  """
+  Feed-forward block selected by FFNConfig.
+  """
+
+  def __init__(self, config: FFNConfig, dims: int):
+    super().__init__()
+    if config.mlp is not None:
+      self.ffn: torch.nn.Module = MLP(config.mlp, dims)
+    elif config.swiglu is not None:
+      self.ffn = SwiGLU(config.swiglu, dims)
+    else:
+      raise ValueError("FFNConfig must set either mlp or swiglu")
+
+  def forward(self, x: torch.Tensor) -> torch.Tensor:
+    return self.ffn(x)
+
+
 class RotaryEncoderBlockConfig(BaseConfig):
   """
   Config for the rotary encoder block.
   """
 
   attention: RotaryAttentionConfig
-  mlp: MLPConfig
+  ffn: FFNConfig
 
 
 class RotaryEncoderBlock(torch.nn.Module):
   """
-  Encoder block with rotary attention.
+  Pre-norm encoder block with rotary attention and RMSNorm.
   """
 
   def __init__(self, config: RotaryEncoderBlockConfig, dims: int):
     super().__init__()
     self.attention = RotaryAttention(config.attention, dims)
-    self.mlp = MLP(config.mlp, dims)
+    self.ffn = FFN(config.ffn, dims)
+    self.norm1 = torch.nn.RMSNorm(dims)
+    self.norm2 = torch.nn.RMSNorm(dims)
 
   def forward(self, x: torch.Tensor) -> torch.Tensor:
     """
     x: (batch_size, num_tokens, dims)
     """
-    # rotary attention
-    attn_output = self.attention(x)
-    # residual connection
-    x = x + attn_output
-    # layer normalization
-    x = torch.nn.functional.layer_norm(x, x.size()[1:])
-
-    # mlp
-    mlp_output = self.mlp(x)
-    # residual connection
-    x = x + mlp_output
-    # layer normalization
-    x = torch.nn.functional.layer_norm(x, x.size()[1:])
-
+    x = x + self.attention(self.norm1(x))
+    x = x + self.ffn(self.norm2(x))
     return x
 
 
@@ -364,27 +419,22 @@ class EncoderBlockConfig(BaseConfig):
   """
 
   multi_head_attention: MultiHeadAttentionConfig
-  mlp: MLPConfig
+  ffn: FFNConfig
 
 
 class EncoderBlock(torch.nn.Module):
   """
-  Encoder block.
+  Pre-norm encoder block with RMSNorm.
 
   Input is (batch_size, num_tokens, dims)
-
-  multi-head attention
-  residual connection
-  layer normalization
-  mlp
-  residual connection
-  layer normalization
   """
 
   def __init__(self, config: EncoderBlockConfig, dims: int):
     super().__init__()
     self.multi_head_attention = MultiHeadAttention(config.multi_head_attention, dims)
-    self.mlp = MLP(config.mlp, dims)
+    self.ffn = FFN(config.ffn, dims)
+    self.norm1 = torch.nn.RMSNorm(dims)
+    self.norm2 = torch.nn.RMSNorm(dims)
 
   def forward(
     self,
@@ -396,27 +446,17 @@ class EncoderBlock(torch.nn.Module):
     """
     x: (batch_size, num_tokens, dims)
     """
-    # multi-head attention
+    h = self.norm1(x)
     attn_output, _ = self.multi_head_attention(
-      query=x,
-      key=x,
-      value=x,
+      query=h,
+      key=h,
+      value=h,
       key_padding_mask=key_padding_mask,
       attn_mask=attn_mask,
       is_causal=is_causal,
     )
-    # residual connection
     x = x + attn_output
-    # layer normalization
-    x = torch.nn.functional.layer_norm(x, x.size()[1:])
-
-    # mlp
-    mlp_output = self.mlp(x)
-    # residual connection
-    x = x + mlp_output
-    # layer normalization
-    x = torch.nn.functional.layer_norm(x, x.size()[1:])
-
+    x = x + self.ffn(self.norm2(x))
     return x
 
 
@@ -452,6 +492,7 @@ class AutoregressiveTransformer(torch.nn.Module):
     self.encoder_blocks = torch.nn.ModuleList(
       [EncoderBlock(config.encoder_block, config.embedding_dims) for _ in range(config.num_layers)]
     )
+    self.final_norm = torch.nn.RMSNorm(config.embedding_dims)
     self.output_projection = torch.nn.Linear(config.embedding_dims, vocab_size)
 
   def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -468,12 +509,15 @@ class AutoregressiveTransformer(torch.nn.Module):
     # (batch_size, num_tokens, embedding_dims)
     x = self.embedding(x)
     x = self.positional_encoding(x)
-    attn_mask = torch.triu(
-      torch.ones(x.size(1), x.size(1), device=x.device) * float("-inf"), diagonal=1
+    # nn.MultiheadAttention still wants an explicit causal mask with the is_causal hint.
+    attn_mask = torch.nn.Transformer.generate_square_subsequent_mask(
+      x.size(1), device=x.device, dtype=x.dtype
     )
     for encoder_block in self.encoder_blocks:
-      x = encoder_block(x, key_padding_mask=key_padding_mask, is_causal=False, attn_mask=attn_mask)
-    x = self.output_projection(x)
+      x = encoder_block(
+        x, key_padding_mask=key_padding_mask, attn_mask=attn_mask, is_causal=True
+      )
+    x = self.output_projection(self.final_norm(x))
     return x
 
 
@@ -506,6 +550,7 @@ class RotaryTransformer(torch.nn.Module):
         for _ in range(config.num_layers)
       ]
     )
+    self.final_norm = torch.nn.RMSNorm(config.embedding_dims)
     self.output_projection = torch.nn.Linear(config.embedding_dims, vocab_size)
 
   def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -518,7 +563,7 @@ class RotaryTransformer(torch.nn.Module):
     x = self.embedding(x)
     for encoder_block in self.encoder_blocks:
       x = encoder_block(x)
-    x = self.output_projection(x)
+    x = self.output_projection(self.final_norm(x))
     return x
 
 
