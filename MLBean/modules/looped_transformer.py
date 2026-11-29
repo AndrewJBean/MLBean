@@ -9,45 +9,46 @@ from MLBean.modules.transformer_modules import (
 )
 
 
-class IterTransformerConfig(BaseConfig):
+class LoopedTransformerConfig(BaseConfig):
   """
-  Configuration for the Iterative Transformer.
+  Configuration for the Looped Transformer.
 
   Args:
     embedding_dims: The dimension of the input embeddings.
     encoder_block: The configuration for the encoder block.
     input_layers: The number of input layers.
-    iter_layers: The number of iterative layers.
+    loop_layers: The number of layers in the shared loop body.
     output_layers: The number of output layers.
+    num_loops: How many times to run the loop body.
   """
 
   embedding_dims: int
   encoder_block: RotaryEncoderBlockConfig
   input_layers: int
-  iter_layers: int
+  loop_layers: int
   output_layers: int
-  num_iters: int
+  num_loops: int
 
 
-class IterTransformer(torch.nn.Module):
+class LoopedTransformer(torch.nn.Module):
   """
-  Iterative Transformer model.
+  Looped Transformer model.
   """
 
-  def __init__(self, config: IterTransformerConfig, vocab_size: int):
+  def __init__(self, config: LoopedTransformerConfig, vocab_size: int):
     super().__init__()
     self.embedding = torch.nn.Embedding(vocab_size, config.embedding_dims)
-    self.num_iters = config.num_iters
+    self.num_loops = config.num_loops
     self.input_encoder_blocks = torch.nn.Sequential(
       *[
         RotaryEncoderBlock(config.encoder_block, config.embedding_dims)
         for _ in range(config.input_layers)
       ]
     )
-    self.iter_encoder_blocks = torch.nn.ModuleList(
+    self.loop_encoder_blocks = torch.nn.ModuleList(
       [
         RotaryEncoderBlock(config.encoder_block, config.embedding_dims)
-        for _ in range(config.iter_layers)
+        for _ in range(config.loop_layers)
       ]
     )
     self.output_encoder_blocks = torch.nn.Sequential(
@@ -70,15 +71,19 @@ class IterTransformer(torch.nn.Module):
     """
     x = self.embedding(x)  # => (batch_size, num_tokens, embedding_dims)
     x = self.input_encoder_blocks(x)  # => (batch_size, num_tokens, embedding_dims)
-    # len of iter_layer_states will be num_iters + 1
-    iter_layer_states = [x]
-    for _ in range(self.num_iters):
-      for encoder_block in self.iter_encoder_blocks:
+    # len of loop_layer_states will be num_loops + 1
+    loop_layer_states = [x]
+    for _ in range(self.num_loops):
+      for encoder_block in self.loop_encoder_blocks:
         x = encoder_block(x)
-      iter_layer_states.append(x)
+      loop_layer_states.append(x)
+
+    # Shared readout for deep supervision and eval: output blocks then unembed.
+    def read_out(state: torch.Tensor) -> torch.Tensor:
+      return self.output_projection(self.output_encoder_blocks(state))
 
     # each output has shape (batch_size, num_tokens, vocab_size)
     if self.training:
-      return [self.output_projection(state) for state in iter_layer_states]
+      return [read_out(state) for state in loop_layer_states]
     # just return the last if not training
-    return self.output_projection(iter_layer_states[-1])
+    return read_out(loop_layer_states[-1])
