@@ -1,6 +1,7 @@
 import os
 import json
-from typing import Tuple, Dict, Optional
+import pathlib
+from typing import Tuple, Dict, Optional, Union
 import datetime
 import torch
 import torcheval.metrics
@@ -52,6 +53,7 @@ class Trainer:
     optimizer: torch.optim.Optimizer,
     metrics: Dict[str, torcheval.metrics.Metric] = {},
     device: Optional[torch.device] = None,
+    run_dir: Optional[Union[str, pathlib.Path]] = None,
   ):
     self.num_steps = config.num_steps
     self.log_interval = config.log_interval
@@ -64,7 +66,7 @@ class Trainer:
     if self.config.checkpointing is not None:
       self.checkpoint_dir = self.config.checkpointing.directory
     if self.checkpoint_dir is None:
-      self.checkpoint_dir = os.getcwd()
+      self.checkpoint_dir = str(run_dir) if run_dir is not None else os.getcwd()
     os.makedirs(self.checkpoint_dir, exist_ok=True)
     if self.device is not None:
       print(f"Using device: {self.device}")

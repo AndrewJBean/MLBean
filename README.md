@@ -15,7 +15,7 @@ The environment is managed with [uv](https://docs.astral.sh/uv/).
 1. Run commands inside the environment with `uv run`, for example:
     ```
     uv run pytest
-    uv run python -m MLBean.projects.transformers.train --dir=/path/to/checkpoints
+    uv run python -m MLBean.train MLBean.projects.transformers.experiments:Rotary --dir=/path/to/run
     ```
     Alternatively, activate it with `source .venv/bin/activate`.
 1. Add or remove dependencies with `uv add <package>` / `uv remove <package>` (use `--dev` for
