@@ -7,8 +7,9 @@ from absl import app, flags
 from MLBean.data.dataset import TextDataset
 from MLBean.training.checkpointing import get_checkpoint_info
 
-from MLBean.projects.transformers.all_config import get_all_config
+from MLBean.projects.transformers.all_config import AllConfig
 from MLBean.projects.transformers.model import build_model_and_loss
+from MLBean.training.run_dir import experiment_json_path
 
 import torch
 
@@ -25,8 +26,10 @@ def main(argv):
   if FLAGS.dir is None:
     raise ValueError("Please specify a directory to load checkpoints from")
   chkpt_dir = pathlib.Path(FLAGS.dir)
-  all_config = get_all_config(chkpt_dir, maybe_create=False)
-  # all_config.model.looped.num_loops = 2
+  config_path = experiment_json_path(chkpt_dir)
+  if not config_path.is_file():
+    raise ValueError(f"Config file not found: {config_path}")
+  all_config = AllConfig.json_load(config_path)
 
   dataset = TextDataset.from_config(all_config.dataset_train)
   model_and_loss = build_model_and_loss(all_config, dataset)

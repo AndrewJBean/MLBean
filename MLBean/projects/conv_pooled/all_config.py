@@ -1,6 +1,5 @@
 from typing import Optional
 import platform
-import pathlib
 
 from MLBean.configs.config_base import BaseConfig, UnionLikeConfig
 from MLBean.data.dataset import DatasetConfig
@@ -64,14 +63,11 @@ def get_basic_all_config() -> AllConfig:
         ),
         num_layers=num_layers,
         output_layer=OutputLayerConfig(
-          # mlp=MLPConfig(layer_dims=[2048] * 1, output_activation=True),
           encoders=EncoderLayersOutputConfig(
             num_layers=output_layers,
             encoder_block=EncoderBlockConfig(
               multi_head_attention=MultiHeadAttentionConfig(num_heads=num_heads),
-              ffn=FFNConfig(
-                mlp=MLPConfig(layer_dims=[transformer_dims, transformer_dims])
-              ),
+              ffn=FFNConfig(mlp=MLPConfig(layer_dims=[transformer_dims, transformer_dims])),
             ),
           ),
         ),
@@ -91,15 +87,3 @@ def get_basic_all_config() -> AllConfig:
       special_tokens_at_end=False,
     ),
   )
-
-
-def get_all_config(chkpt_dir: pathlib.Path) -> AllConfig:
-  all_config = get_basic_all_config()
-  if (chkpt_dir / "all_config.json").exists():
-    all_config = AllConfig.json_load(chkpt_dir / "all_config.json")
-    print(f"succesfully loaded config from {chkpt_dir / 'all_config.json'}")
-    return all_config
-  else:
-    all_config.json_dump(chkpt_dir / "all_config.json")
-    print(f"Saved config to {chkpt_dir / 'all_config.json'}")
-    return all_config
