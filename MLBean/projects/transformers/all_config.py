@@ -18,7 +18,13 @@ from MLBean.modules.transformer_modules import (
   MultiHeadAttentionConfig,
   EncoderBlockConfig,
 )
-from MLBean.modules.looped_transformer import LoopedTransformerConfig
+from MLBean.modules.looped_transformer import (
+  LoopedTransformerConfig,
+  ReinjectConfig,
+  UpdateConfig,
+  DampConfig,
+  GatedCombineConfig,
+)
 from MLBean.training.optimizer import OptimizerConfig, AdamWConfig
 from MLBean.training.trainer import TrainerConfig, CheckpointingConfig, EvalConfig
 
@@ -30,7 +36,9 @@ FLAGS = flags.FLAGS
 
 def setup_flags():
   flags.DEFINE_string("dir", None, "The directory to load checkpoints from")
-  flags.DEFINE_string("model", "rotary", "The model to use: rotary, looped, or basic")
+  flags.DEFINE_string(
+    "model", "rotary", "The model to use: rotary, looped, reinject, or basic"
+  )
   flags.mark_flag_as_required("dir")
 
 
@@ -53,6 +61,8 @@ def get_basic_all_config(model: str = "rotary") -> AllConfig:
     return get_rotary_all_config()
   elif model == "looped":
     return get_looped_all_config()
+  elif model == "reinject":
+    return get_reinject_all_config()
   elif model == "basic":
     return get_basic_transformer_all_config()
   else:
@@ -114,6 +124,50 @@ def get_looped_all_config() -> AllConfig:
         loop_layers=loop_layers,
         output_layers=output_layers,
         num_loops=num_loops,
+      )
+    ),
+    training=TrainerConfig(
+      num_steps=1_000_000,
+      log_interval=5,
+      eval=EvalConfig(interval=500, steps=100),
+      checkpointing=CheckpointingConfig(interval=1000) if platform.system() == "Darwin" else None,
+    ),
+    optimizer=OptimizerConfig(adamw=AdamWConfig(lr=0.00001)),
+    dataset_train=DatasetConfig(
+      batch_size=4,
+      trunc_len=512,
+      special_tokens_at_end=False,
+    ),
+  )
+
+
+def get_reinject_all_config() -> AllConfig:
+  emb_dims = 1024
+  num_heads = 16
+  input_layers = 3
+  loop_layers = 4
+  output_layers = 3
+  num_loops = 5
+  return AllConfig(
+    model=ModelConfig(
+      looped=LoopedTransformerConfig(
+        embedding_dims=emb_dims,
+        encoder_block=RotaryEncoderBlockConfig(
+          attention=RotaryAttentionConfig(
+            num_heads=num_heads,
+            rope_theta=10000.0,
+          ),
+          ffn=FFNConfig(swiglu=SwiGLUConfig(hidden_dims=(8 * emb_dims) // 3)),
+        ),
+        input_layers=input_layers,
+        loop_layers=loop_layers,
+        output_layers=output_layers,
+        num_loops=num_loops,
+        reinject=ReinjectConfig(
+          combine="gated",
+          gated=GatedCombineConfig(per_channel=True),
+          update=UpdateConfig(damp=DampConfig(beta=0.5)),
+        ),
       )
     ),
     training=TrainerConfig(

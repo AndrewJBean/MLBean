@@ -116,6 +116,9 @@ class LoopedModelAndOffsetLoss(LossModelWrapper):
     inputs = x[:, : -self.offset]
     labels = x[:, self.offset :]
     logits = self.model(inputs)
+    # Train returns a list of loop readouts; eval returns the last tensor only.
+    if not isinstance(logits, (list, tuple)):
+      logits = [logits]
     flat_logits = [l.reshape(-1, l.size(-1)) for l in logits]
     losses = [self.loss(y, labels.flatten()) for y in flat_logits]
     losses = torch.stack(losses)
