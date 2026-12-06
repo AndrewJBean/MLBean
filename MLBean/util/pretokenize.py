@@ -23,7 +23,7 @@ import logging
 import os
 import pathlib
 import shutil
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, List, Optional, Protocol, Sequence, Tuple, Union
 
 import numpy as np
 import pyarrow.parquet as pq
@@ -39,20 +39,83 @@ PROGRESS_FILE = "progress.json"
 BUFFER_FILE = "buffer.bin"
 METADATA_FILE = "metadata.json"
 
-TOKENIZERS: Dict[str, Callable[[], tiktoken.Encoding]] = {
-  "gpt2": lambda: tiktoken.get_encoding("gpt2"),
-}
+DEFAULT_CHAR_MAP = pathlib.Path(__file__).resolve().parent / "character_map.txt"
+
+
+class Tokenizer(Protocol):
+  n_vocab: int
+  eot_token: int
+
+  def encode_ordinary_batch(self, texts: List[str], num_threads: int = ...) -> Sequence[Any]:
+    ...
+
+  def decode(self, tokens: Sequence[int]) -> str:
+    ...
 
 
 def token_dtype(vocab_size: int) -> np.dtype:
   return np.dtype("<u2") if vocab_size <= 2**16 else np.dtype("<u4")
 
 
+class CharTokenizer:
+  """Character-level tokenizer backed by a fixed character map + OOV + EOT."""
+
+  OOV_STR = "<OOV>"
+  EOT_STR = "<|endoftext|>"
+
+  def __init__(self, char_map_path: pathlib.Path = DEFAULT_CHAR_MAP):
+    chars = list(char_map_path.read_text(encoding="utf-8"))
+    if len(chars) != len(set(chars)):
+      raise ValueError(f"Duplicate characters in {char_map_path}")
+    self.chars = chars
+    self.oov_token = len(chars)
+    self.eot_token = len(chars) + 1
+    self.n_vocab = len(chars) + 2
+    dtype = token_dtype(self.n_vocab)
+
+    # Flat codepoint -> token-id LUT; codepoints past max_ord clamp to _oob_idx (OOV).
+    max_ord = max((ord(c) for c in chars), default=0)
+    self._oob_idx = max_ord + 1
+    self._lut = np.full(max_ord + 2, self.oov_token, dtype=dtype)
+    for idx, ch in enumerate(chars):
+      self._lut[ord(ch)] = idx
+
+  def encode_ordinary(self, text: str) -> np.ndarray:
+    if not text:
+      return np.empty(0, dtype=self._lut.dtype)
+    codes = np.frombuffer(text.encode("utf-32-le", errors="replace"), dtype=np.uint32)
+    return self._lut[np.minimum(codes, self._oob_idx)]
+
+  def encode_ordinary_batch(self, texts: List[str], num_threads: int = 1) -> List[np.ndarray]:
+    del num_threads
+    return [self.encode_ordinary(t) for t in texts]
+
+  def decode(self, tokens: Sequence[int]) -> str:
+    out = []
+    for tok in tokens:
+      t = int(tok)
+      if 0 <= t < len(self.chars):
+        out.append(self.chars[t])
+      elif t == self.oov_token:
+        out.append(self.OOV_STR)
+      elif t == self.eot_token:
+        out.append(self.EOT_STR)
+      else:
+        raise ValueError(f"Token id out of range: {t}")
+    return "".join(out)
+
+
+TOKENIZERS: Dict[str, Callable[[], Tokenizer]] = {
+  "gpt2": lambda: tiktoken.get_encoding("gpt2"),
+  "char": CharTokenizer,
+}
+
+
 def default_out_dir(tokenizer: str) -> pathlib.Path:
   return pathlib.Path("~/prepared_data").expanduser() / tokenizer
 
 
-def tokenize_docs(encoder: tiktoken.Encoding, texts: List[str], num_threads: int) -> np.ndarray:
+def tokenize_docs(encoder: Tokenizer, texts: List[str], num_threads: int) -> np.ndarray:
   """Tokenizes texts into one flat array, with the end-of-text token before each document."""
   dtype = token_dtype(encoder.n_vocab)
   docs = encoder.encode_ordinary_batch(texts, num_threads=num_threads)
@@ -172,7 +235,7 @@ def validate_shard_files(out_dir: pathlib.Path, shards: List[Dict], dtype: np.dt
 def write_metadata(
   out_dir: pathlib.Path,
   *,
-  encoder: tiktoken.Encoding,
+  encoder: Tokenizer,
   dtype: np.dtype,
   total_tokens: int,
   shards: List[Dict],

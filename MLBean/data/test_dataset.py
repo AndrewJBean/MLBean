@@ -14,7 +14,7 @@ class TestDataset(unittest.TestCase):
     ds = TextPredictionDataset.from_config(
       DatasetConfig(
         batch_size=1,
-        char_map_file="MLBean/data/character_map.txt",
+        char_map_file="MLBean/util/character_map.txt",
         trunc_len=32,
         group_size=group_size,
       )

@@ -26,6 +26,8 @@ The environment is managed with [uv](https://docs.astral.sh/uv/).
 Pre-tokenize the training data into binary token shards:
 ```
 uv run python -m MLBean.util.pretokenize --tokenizer=gpt2
+# or character-level:
+uv run python -m MLBean.util.pretokenize --tokenizer=char
 ```
 Shards go to `~/prepared_data/<tokenizer>/` by default (override with `--out`). Stop anytime and
 train on the shards already written; run again to resume from the parquet file/row cursor and
