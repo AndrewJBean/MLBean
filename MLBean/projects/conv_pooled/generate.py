@@ -5,7 +5,7 @@ import pathlib
 from absl import app, flags
 
 from MLBean.data.dataset import TextPredictionDataset
-from MLBean.training.checkpointing import get_checkpoint_info
+from MLBean.training.checkpointing import restore_checkpoint
 
 from MLBean.projects.conv_pooled.all_config import AllConfig
 from MLBean.projects.conv_pooled.model import build_model_and_loss
@@ -36,9 +36,9 @@ def main(argv):
 
   dataset = TextPredictionDataset.from_config(all_config.dataset_train)
   model_and_loss = build_model_and_loss(all_config, dataset)
-  checkpoint_path = get_checkpoint_info(chkpt_dir, step=FLAGS.step).path
-  print(f"Loading checkpoint from {checkpoint_path}")
-  model_and_loss.load_state_dict(torch.load(checkpoint_path, weights_only=True))
+  step = restore_checkpoint(model=model_and_loss, checkpoint_dir=chkpt_dir, step=FLAGS.step)
+  if step == 0:
+    raise FileNotFoundError(f"No checkpoint found in {chkpt_dir} (step={FLAGS.step})")
   model = model_and_loss._model.model
   print(f"Model size: {sum(p.numel() for p in model.parameters()):,}")
 

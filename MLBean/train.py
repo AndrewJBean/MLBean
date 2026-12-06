@@ -27,8 +27,7 @@ from MLBean.training.run_dir import (
   write_experiment_config,
   write_experiment_ref,
 )
-from MLBean.training.checkpointing import get_checkpoint_info
-from MLBean.training.trainer import Trainer, TrainerConfig
+from MLBean.training.trainer import Trainer
 
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
@@ -130,15 +129,6 @@ def persist_run(
   print(f"Wrote {run_dir / 'experiment.json'}")
 
 
-def resolve_start_step(trainer_config: TrainerConfig, run_dir: pathlib.Path) -> int:
-  """Peek checkpoint step matching Trainer.maybe_restore_checkpoint semantics."""
-  if trainer_config.checkpointing is None:
-    return 0
-  chkpt_dir = trainer_config.checkpointing.directory or run_dir
-  chkpt_info = get_checkpoint_info(chkpt_dir)
-  return 0 if chkpt_info is None else chkpt_info.step
-
-
 def main(argv: Optional[List[str]] = None) -> None:
   args = parse_args(argv)
   run_dir = pathlib.Path(args.dir).expanduser().resolve()
@@ -151,21 +141,15 @@ def main(argv: Optional[List[str]] = None) -> None:
 
   device = get_device()
   exp = exp_cls(config)
-  trainer_config = exp.get_trainer_config()
 
-  # Peek checkpoint step before building the dataset so resume-aware datasets
-  # (e.g. TokenDataset) can skip already-consumed batches. Trainer still loads
-  # weights via maybe_restore_checkpoint.
-  start_step = resolve_start_step(trainer_config, run_dir)
-
-  dataset = exp.build_dataset(start_step=start_step)
+  dataset = exp.build_dataset()
   objective = exp.build_objective(dataset)
   print(f"Model size: {sum(p.numel() for p in objective.parameters()):,}")
   optimizer = exp.build_optimizer(objective.parameters())
   metrics = exp.build_metrics()
 
   trainer = Trainer(
-    config=trainer_config,
+    config=exp.get_trainer_config(),
     model_and_loss=objective,
     optimizer=optimizer,
     metrics=metrics,

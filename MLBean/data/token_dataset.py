@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 import pathlib
-from typing import Iterator, List, Tuple, Union
+from typing import Any, Dict, Iterator, List, Tuple, Union
 
 import numpy as np
 import torch
@@ -43,23 +43,23 @@ class TokenDataset(torch.utils.data.IterableDataset):
   contiguous block starting at ((i * K) % N_file) * seq_len, with K = mix_stride(N_file).
   After the last file, iteration restarts from the first (needed by the training loop).
 
-  ``start`` skips the first ``start`` batches (i.e. ``start * batch_size`` sequences)
-  on the first pass only, for resume.
+  ``start_token`` is a token-offset cursor (agnostic to ``batch_size`` and ``seq_len``);
+  it skips ``(start_token % usable_tokens) // seq_len`` sequences before yielding.
+  ``state_dict()`` / ``load_state_dict()`` save and restore ``tokens_consumed``
+  independently of training step.
   """
 
-  def __init__(
-    self, batch_size: int, seq_len: int, source: PathLike, start: int = 0
-  ):
+  def __init__(self, batch_size: int, seq_len: int, source: PathLike, start_token: int = 0):
     if batch_size < 1:
       raise ValueError(f"batch_size must be >= 1, got {batch_size}")
     if seq_len < 1:
       raise ValueError(f"seq_len must be >= 1, got {seq_len}")
-    if start < 0:
-      raise ValueError(f"start must be >= 0, got {start}")
+    if start_token < 0:
+      raise ValueError(f"start_token must be >= 0, got {start_token}")
     self.batch_size = batch_size
     self.seq_len = seq_len
-    self.start = start
-    self.source = pathlib.Path(source).expanduser()
+    self._tokens_consumed = start_token
+    self.source = pathlib.Path(source).expanduser().resolve()
     metadata_path = self.source / "metadata.json"
     if not metadata_path.exists():
       raise FileNotFoundError(f"Missing {metadata_path}")
@@ -69,14 +69,26 @@ class TokenDataset(torch.utils.data.IterableDataset):
     self.vocab_size = int(metadata["vocab_size"])
     self.eot_token = int(metadata["eot_token"])
     self.shards: List[Tuple[pathlib.Path, int]] = [
-      (self.source / shard["file"], int(shard["num_tokens"]))
-      for shard in metadata["shards"]
+      (self.source / shard["file"], int(shard["num_tokens"])) for shard in metadata["shards"]
     ]
     if not self.shards:
       raise ValueError(f"No shards listed in {metadata_path}")
+    total_sequences = sum(num_tokens // self.seq_len for _, num_tokens in self.shards)
+    if total_sequences == 0:
+      raise ValueError(f"No usable sequences of length {self.seq_len} in {metadata_path}")
+    self._usable_tokens = total_sequences * self.seq_len
+
+  def state_dict(self) -> Dict[str, Any]:
+    return {"tokens_consumed": self._tokens_consumed}
+
+  def load_state_dict(self, state: Dict[str, Any]) -> None:
+    tokens_consumed = int(state["tokens_consumed"])
+    if tokens_consumed < 0:
+      raise ValueError(f"tokens_consumed must be >= 0, got {tokens_consumed}")
+    self._tokens_consumed = tokens_consumed
 
   def __iter__(self) -> Iterator[torch.Tensor]:
-    skip_sequences = self.start * self.batch_size
+    skip_sequences = (self._tokens_consumed % self._usable_tokens) // self.seq_len
     batch: List[torch.Tensor] = []
     while True:
       for path, num_tokens in self.shards:
@@ -93,6 +105,7 @@ class TokenDataset(torch.utils.data.IterableDataset):
           row = np.asarray(tokens[offset : offset + self.seq_len], dtype=np.int64)
           batch.append(torch.from_numpy(row))
           if len(batch) == self.batch_size:
+            self._tokens_consumed += self.batch_size * self.seq_len
             yield torch.stack(batch, dim=0)
             batch = []
         skip_sequences = 0

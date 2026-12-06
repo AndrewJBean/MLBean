@@ -1,24 +1,20 @@
-import os
+import datetime
 import json
 import pathlib
-from typing import Tuple, Dict, Optional, Union
-import datetime
+from typing import Any, Dict, Iterator, Optional, Union
+
 import torch
 import torcheval.metrics
 
 from MLBean.configs.config_base import BaseConfig
-from MLBean.training.checkpointing import get_checkpoint_info, save_checkpoint, restore_checkpoint
 from MLBean.modules.model_and_loss import LossModelWrapper
+from MLBean.training.checkpointing import restore_checkpoint, save_checkpoint
 
-
-LABEL_KEY = "labels"
 METRICS_JSON_LINES = "metrics.jsonl"
 
 
 class CheckpointingConfig(BaseConfig):
   interval: int
-  # if None, use current directory
-  directory: Optional[str] = None
 
 
 class EvalConfig(BaseConfig):
@@ -33,14 +29,12 @@ class TrainerConfig(BaseConfig):
   checkpointing: Optional[CheckpointingConfig] = None
 
 
-def input_label_split(x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-  """
-  x: (batch_size, num_chars)
-  """
-  return x[:, :-1], x[:, 1:]
-
-
-def batch_to_device_iter_wrapper(ds_iter: torch.utils.data.IterableDataset, device: torch.device):
+def batch_to_device_iter_wrapper(
+  ds_iter: Iterator[Any], device: Optional[torch.device]
+) -> Iterator[Any]:
+  if device is None:
+    yield from ds_iter
+    return
   for x in ds_iter:
     yield x.to(device)
 
@@ -51,23 +45,19 @@ class Trainer:
     config: TrainerConfig,
     model_and_loss: LossModelWrapper,
     optimizer: torch.optim.Optimizer,
-    metrics: Dict[str, torcheval.metrics.Metric] = {},
+    metrics: Optional[Dict[str, torcheval.metrics.Metric]] = None,
     device: Optional[torch.device] = None,
     run_dir: Optional[Union[str, pathlib.Path]] = None,
   ):
     self.num_steps = config.num_steps
     self.log_interval = config.log_interval
     self.config = config
-    self.metrics = metrics
+    self.metrics = {} if metrics is None else metrics
     self.model_and_loss = model_and_loss
     self.optimizer = optimizer
     self.device = device
-    self.checkpoint_dir = None
-    if self.config.checkpointing is not None:
-      self.checkpoint_dir = self.config.checkpointing.directory
-    if self.checkpoint_dir is None:
-      self.checkpoint_dir = str(run_dir) if run_dir is not None else os.getcwd()
-    os.makedirs(self.checkpoint_dir, exist_ok=True)
+    self.run_dir = pathlib.Path(run_dir) if run_dir is not None else pathlib.Path.cwd()
+    self.run_dir.mkdir(parents=True, exist_ok=True)
     if self.device is not None:
       print(f"Using device: {self.device}")
       for metric in self.metrics.values():
@@ -79,7 +69,7 @@ class Trainer:
     dataset: torch.utils.data.IterableDataset,
     eval_dataset: Optional[torch.utils.data.IterableDataset] = None,
   ):
-    steps_already_done = self.maybe_restore_checkpoint()
+    steps_already_done = self.maybe_restore_checkpoint(dataset)
     if steps_already_done >= self.num_steps:
       print("Training already completed.")
       return
@@ -95,6 +85,8 @@ class Trainer:
     loss_count = 0
     train_time_accum = datetime.timedelta(0)
     train_steps_count = 0
+    last_step = steps_already_done
+    last_saved_step = steps_already_done
     for step in range(1 + steps_already_done, 1 + self.num_steps):
       start_time = datetime.datetime.now()
       x = next(ds_iter)
@@ -126,10 +118,15 @@ class Trainer:
         loss_accum = 0.0
         loss_count = 0
 
-      self.maybe_save_checkpoint(step)
+      if self.maybe_save_checkpoint(step, dataset):
+        last_saved_step = step
       self.maybe_eval(step, eval_ds_iter)
+      last_step = step
 
-  def maybe_eval(self, step: int, ds_iter: torch.utils.data.IterableDataset):
+    if self.config.checkpointing is not None and last_step > last_saved_step:
+      self.save_checkpoint(last_step, dataset)
+
+  def maybe_eval(self, step: int, ds_iter: Iterator[Any]):
     if self.config.eval is None or not self.metrics or step % self.config.eval.interval != 0:
       return
 
@@ -152,24 +149,40 @@ class Trainer:
     self.log_metrics({"split": "eval", "metrics": metrics})
 
   def log_metrics(self, metrics):
-    metrics_jsonl_path = os.path.join(self.checkpoint_dir, METRICS_JSON_LINES)
+    metrics_jsonl_path = self.run_dir / METRICS_JSON_LINES
     with open(metrics_jsonl_path, "a") as f:
       f.write(json.dumps(metrics) + "\n")
 
-  def maybe_save_checkpoint(self, step: int):
-    if self.config.checkpointing is None or step % self.config.checkpointing.interval != 0:
-      return
-    save_checkpoint(model=self.model_and_loss, step=step, checkpoint_dir=self.checkpoint_dir)
+  def save_checkpoint(self, step: int, dataset: Any):
+    save_checkpoint(
+      model=self.model_and_loss,
+      optimizer=self.optimizer,
+      step=step,
+      checkpoint_dir=self.run_dir,
+      dataset=dataset,
+    )
 
-  def maybe_restore_checkpoint(self) -> int:
+  def maybe_save_checkpoint(self, step: int, dataset: Any) -> bool:
+    if self.config.checkpointing is None or step % self.config.checkpointing.interval != 0:
+      return False
+    self.save_checkpoint(step, dataset)
+    return True
+
+  def maybe_restore_checkpoint(self, dataset: Any = None) -> int:
     """
-    return step number of the checkpoint restored
+    Return step number of the checkpoint restored (or 0 if none).
     """
     if self.config.checkpointing is None:
       return 0
-    return restore_checkpoint(model=self.model_and_loss, checkpoint_dir=self.checkpoint_dir)
+    return restore_checkpoint(
+      model=self.model_and_loss,
+      optimizer=self.optimizer,
+      dataset=dataset,
+      checkpoint_dir=self.run_dir,
+      map_location=self.device,
+    )
 
-  def train_step(self, x: torch.Tensor) -> torch.Tensor:
+  def train_step(self, x: Any) -> torch.Tensor:
     self.model_and_loss.train()
     self.optimizer.zero_grad()
     loss = self.model_and_loss(x)["loss"]
@@ -177,7 +190,7 @@ class Trainer:
     self.optimizer.step()
     return loss
 
-  def compute_metrics(self, ds_iter: torch.utils.data.IterableDataset):
+  def compute_metrics(self, ds_iter: Iterator[Any]):
     self.model_and_loss.eval()
     results = {}
     for name, metric in self.metrics.items():
