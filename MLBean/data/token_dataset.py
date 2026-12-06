@@ -18,7 +18,7 @@ PathLike = Union[str, pathlib.Path]
 
 
 class TokenDatasetConfig(BaseConfig):
-  source: str = "~/prepared_data/char"
+  source: str = "~/prepared_data/utf8"
   batch_size: int = pydantic.Field(ge=1)
   seq_len: int = pydantic.Field(ge=1)
   start_token: int = pydantic.Field(default=0, ge=0)

@@ -14,8 +14,8 @@ from MLBean.util import pretokenize
 class TestPretokenize(unittest.TestCase):
   def test_shard_round_trip(self):
     """Wrong dtype/endianness would silently corrupt every training window."""
-    for dtype in [np.dtype("<u2"), np.dtype("<u4")]:
-      tokens = np.arange(1000, dtype=dtype)
+    for dtype in [np.dtype("|u1"), np.dtype("<u2"), np.dtype("<u4")]:
+      tokens = np.arange(min(1000, np.iinfo(dtype).max + 1), dtype=dtype)
       with tempfile.TemporaryDirectory() as tmp:
         path = pathlib.Path(tmp) / "shard.bin"
         pretokenize.write_shard(path, tokens)
@@ -45,6 +45,15 @@ class TestPretokenize(unittest.TestCase):
       encoder.decode(tokens.tolist()).split("<|endoftext|>"),
       ["", f"hello {astral_in_vocab}", "", "a<OOV>b"],
     )
+
+  def test_utf8_tokenizer_round_trip(self):
+    """UTF-8 bytes pack into uint8 with 0xFF as a collision-free EOT delimiter."""
+    encoder = pretokenize.TOKENIZERS["utf8"]()
+    texts = ["hello world", "", "café 日本語 🚀"]
+    tokens = pretokenize.tokenize_docs(encoder, texts, num_threads=1)
+    self.assertEqual(tokens.dtype, np.dtype("|u1"))
+    self.assertEqual(int((tokens == encoder.eot_token).sum()), len(texts))
+    self.assertEqual(encoder.decode(tokens.tolist()).split("<|endoftext|>"), [""] + texts)
 
   def test_progress_round_trip(self):
     """Resume must restore cursor, shards, and unflushed buffer exactly."""

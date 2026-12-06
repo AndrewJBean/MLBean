@@ -1,7 +1,7 @@
 """
 Pre-tokenize a Hugging Face text dataset into flat binary token shards.
 
-Each shard is a raw little-endian dump of token ids (`<u2` or `<u4`, chosen by vocab size).
+Each shard is a raw little-endian dump of token ids (`|u1`, `<u2`, or `<u4`, chosen by vocab size).
 No header. metadata.json is rewritten whenever a shard is completed, so a reader can use
 whatever is already on disk. Call read_shard with the dtype from metadata.json; passing the
 wrong dtype silently misinterprets the bytes.
@@ -54,7 +54,46 @@ class Tokenizer(Protocol):
 
 
 def token_dtype(vocab_size: int) -> np.dtype:
-  return np.dtype("<u2") if vocab_size <= 2**16 else np.dtype("<u4")
+  if vocab_size <= 2**8:
+    return np.dtype("|u1")
+  if vocab_size <= 2**16:
+    return np.dtype("<u2")
+  return np.dtype("<u4")
+
+
+class Utf8Tokenizer:
+  """UTF-8 byte-level tokenizer (vocab 256; 0xFF reserved as EOT, illegal in valid UTF-8)."""
+
+  EOT_STR = "<|endoftext|>"
+  n_vocab = 256
+  eot_token = 0xFF
+
+  def encode_ordinary(self, text: str) -> np.ndarray:
+    if not text:
+      return np.empty(0, dtype=np.uint8)
+    return np.frombuffer(text.encode("utf-8", errors="replace"), dtype=np.uint8)
+
+  def encode_ordinary_batch(self, texts: List[str], num_threads: int = 1) -> List[np.ndarray]:
+    del num_threads
+    return [self.encode_ordinary(t) for t in texts]
+
+  def decode(self, tokens: Sequence[int]) -> str:
+    parts: List[str] = []
+    buf = bytearray()
+    for tok in tokens:
+      t = int(tok)
+      if not 0 <= t < self.n_vocab:
+        raise ValueError(f"Token id out of range: {t}")
+      if t == self.eot_token:
+        if buf:
+          parts.append(buf.decode("utf-8", errors="replace"))
+          buf.clear()
+        parts.append(self.EOT_STR)
+      else:
+        buf.append(t)
+    if buf:
+      parts.append(buf.decode("utf-8", errors="replace"))
+    return "".join(parts)
 
 
 class CharTokenizer:
@@ -108,6 +147,7 @@ class CharTokenizer:
 TOKENIZERS: Dict[str, Callable[[], Tokenizer]] = {
   "gpt2": lambda: tiktoken.get_encoding("gpt2"),
   "char": CharTokenizer,
+  "utf8": Utf8Tokenizer,
 }
 
 
