@@ -49,7 +49,7 @@ class TextDataset(torch.utils.data.IterableDataset):
   ):
     if char_map_file is None:
       this_file_directory = os.path.dirname(os.path.realpath(__file__))
-      char_map_file = os.path.join(this_file_directory, "character_map.txt")
+      char_map_file = os.path.join(this_file_directory, "..", "util", "character_map.txt")
     self.batch_size = batch_size
     self.ds = None
     self.trunc_len = trunc_len
@@ -191,7 +191,7 @@ class TextPredictionDataset(TextDataset):
 
 if __name__ == "__main__":
   this_file_directory = os.path.dirname(os.path.realpath(__file__))
-  char_map_file = os.path.join(this_file_directory, "character_map.txt")
+  char_map_file = os.path.join(this_file_directory, "..", "util", "character_map.txt")
   ds = TextPredictionDataset(
     batch_size=4,
     char_map_file=char_map_file,

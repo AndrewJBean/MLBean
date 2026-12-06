@@ -30,6 +30,22 @@ class TestPretokenize(unittest.TestCase):
     self.assertEqual(int((tokens == encoder.eot_token).sum()), len(texts))
     self.assertEqual(encoder.decode(tokens.tolist()).split("<|endoftext|>"), [""] + texts)
 
+  def test_char_tokenizer_round_trip_and_oov(self):
+    """Char LUT must handle in-vocab BMP/astral chars, unmapped OOVs, and leading EOTs."""
+    encoder = pretokenize.TOKENIZERS["char"]()
+    astral_in_vocab = max(encoder.chars, key=ord)
+    self.assertGreater(ord(astral_in_vocab), 65535)
+    unmapped = "\U0010ffff"  # noncharacter, guaranteed outside character_map.txt
+    texts = [f"hello {astral_in_vocab}", "", f"a{unmapped}b"]
+    tokens = pretokenize.tokenize_docs(encoder, texts, num_threads=1)
+    self.assertEqual(tokens.dtype, np.dtype("<u2"))
+    self.assertEqual(int((tokens == encoder.eot_token).sum()), len(texts))
+    self.assertEqual(int((tokens == encoder.oov_token).sum()), 1)
+    self.assertEqual(
+      encoder.decode(tokens.tolist()).split("<|endoftext|>"),
+      ["", f"hello {astral_in_vocab}", "", "a<OOV>b"],
+    )
+
   def test_progress_round_trip(self):
     """Resume must restore cursor, shards, and unflushed buffer exactly."""
     dtype = np.dtype("<u2")
