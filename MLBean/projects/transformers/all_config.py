@@ -2,7 +2,7 @@ from typing import Optional
 import platform
 
 from MLBean.configs.config_base import BaseConfig, UnionLikeConfig
-from MLBean.data.dataset import DatasetConfig
+from MLBean.data.token_dataset import TokenDatasetConfig
 from MLBean.modules.transformer_modules import (
   MLPConfig,
   SwiGLUConfig,
@@ -37,8 +37,7 @@ class AllConfig(BaseConfig):
   model: ModelConfig
   training: TrainerConfig
   optimizer: OptimizerConfig
-  dataset_train: DatasetConfig
-  dataset_eval: Optional[DatasetConfig] = None
+  dataset_train: TokenDatasetConfig
 
 
 def get_rotary_all_config() -> AllConfig:
@@ -66,10 +65,9 @@ def get_rotary_all_config() -> AllConfig:
       checkpointing=CheckpointingConfig(interval=1000) if platform.system() == "Darwin" else None,
     ),
     optimizer=OptimizerConfig(adamw=AdamWConfig(lr=0.00001)),
-    dataset_train=DatasetConfig(
+    dataset_train=TokenDatasetConfig(
       batch_size=4,
-      trunc_len=512,
-      special_tokens_at_end=False,
+      seq_len=512,
     ),
   )
 
@@ -105,10 +103,9 @@ def get_looped_all_config() -> AllConfig:
       checkpointing=CheckpointingConfig(interval=1000) if platform.system() == "Darwin" else None,
     ),
     optimizer=OptimizerConfig(adamw=AdamWConfig(lr=0.00001)),
-    dataset_train=DatasetConfig(
+    dataset_train=TokenDatasetConfig(
       batch_size=4,
-      trunc_len=512,
-      special_tokens_at_end=False,
+      seq_len=512,
     ),
   )
 
@@ -149,10 +146,9 @@ def get_reinject_all_config() -> AllConfig:
       checkpointing=CheckpointingConfig(interval=1000) if platform.system() == "Darwin" else None,
     ),
     optimizer=OptimizerConfig(adamw=AdamWConfig(lr=0.00001)),
-    dataset_train=DatasetConfig(
+    dataset_train=TokenDatasetConfig(
       batch_size=4,
-      trunc_len=512,
-      special_tokens_at_end=False,
+      seq_len=512,
     ),
   )
 
@@ -185,5 +181,8 @@ def get_basic_transformer_all_config() -> AllConfig:
       checkpointing=CheckpointingConfig(interval=1000) if platform.system() == "Darwin" else None,
     ),
     optimizer=OptimizerConfig(adamw=AdamWConfig(lr=0.00005)),
-    dataset_train=DatasetConfig(batch_size=4, trunc_len=512),
+    dataset_train=TokenDatasetConfig(
+      batch_size=4,
+      seq_len=512,
+    ),
   )

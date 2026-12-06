@@ -1,8 +1,10 @@
 from typing import Optional
 import platform
 
+import pydantic
+
 from MLBean.configs.config_base import BaseConfig, UnionLikeConfig
-from MLBean.data.dataset import DatasetConfig
+from MLBean.data.token_dataset import TokenDatasetConfig
 from MLBean.modules.transformer_modules import (
   SinusoidalPositionalEncodingConfig,
   PositionalEncodingConfig,
@@ -29,8 +31,18 @@ class AllConfig(BaseConfig):
   model: ConvModelConfig
   training: TrainerConfig
   optimizer: OptimizerConfig
-  dataset_train: DatasetConfig
-  dataset_eval: Optional[DatasetConfig] = None
+  dataset_train: TokenDatasetConfig
+
+  @pydantic.model_validator(mode="after")
+  def _validate_seq_len(self) -> "AllConfig":
+    if self.model.conv_pooled_transformer is not None:
+      g = self.model.conv_pooled_transformer.input_conv_pool.group_size
+      seq_len = self.dataset_train.seq_len
+      if seq_len <= g or seq_len % g != 0:
+        raise ValueError(
+          f"dataset_train.seq_len ({seq_len}) must be > group_size ({g}) and divisible by it"
+        )
+    return self
 
 
 def get_basic_all_config() -> AllConfig:
@@ -80,10 +92,8 @@ def get_basic_all_config() -> AllConfig:
       checkpointing=CheckpointingConfig(interval=1000) if platform.system() == "Darwin" else None,
     ),
     optimizer=OptimizerConfig(adamw=AdamWConfig(lr=0.00001)),
-    dataset_train=DatasetConfig(
+    dataset_train=TokenDatasetConfig(
       batch_size=4,
-      trunc_len=512,
-      group_size=group_size,
-      special_tokens_at_end=False,
+      seq_len=512,
     ),
   )

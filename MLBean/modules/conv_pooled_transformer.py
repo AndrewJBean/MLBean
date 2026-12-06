@@ -24,7 +24,6 @@ import math
 import torch
 
 from MLBean.configs.config_base import UnionLikeConfig, BaseConfig
-from MLBean.data.batch_base import DictionaryBatch
 from MLBean.modules.transformer_modules import (
   PositionalEncodingConfig,
   EncoderBlockConfig,
@@ -244,17 +243,3 @@ class ConvPooledTransformer(torch.nn.Module):
       x = x.view(x.size(0), -1, self.vocab_size)
 
     return x
-
-
-class ConvPooledTransformerWrapper(torch.nn.Module):
-  def __init__(self, *, config: ConvPooledTransformerConfig, vocab_size: int):
-    super().__init__()
-    self.config = config
-    self.vocab_size = vocab_size
-    self.model = ConvPooledTransformer(config=config, vocab_size=vocab_size)
-
-  def forward(self, batch: DictionaryBatch) -> DictionaryBatch:
-    result = DictionaryBatch()
-    x = batch["inputs"]
-    result["logits"] = self.model(x)
-    return result

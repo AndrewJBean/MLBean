@@ -194,9 +194,7 @@ class RotaryEmbedding(torch.nn.Module):
     super().__init__()
     if head_dim % 2 != 0:
       raise ValueError(f"RoPE head_dim must be even, got {head_dim}")
-    inv_freq = 1.0 / (
-      theta ** (torch.arange(0, head_dim, 2, dtype=torch.float32) / head_dim)
-    )
+    inv_freq = 1.0 / (theta ** (torch.arange(0, head_dim, 2, dtype=torch.float32) / head_dim))
     self.register_buffer("inv_freq", inv_freq, persistent=False)
     self._seq_len_cached = 0
     self._build_cache(max_seq_len)
@@ -439,7 +437,6 @@ class EncoderBlock(torch.nn.Module):
   def forward(
     self,
     x: torch.Tensor,
-    key_padding_mask: Optional[torch.Tensor] = None,
     attn_mask: Optional[torch.Tensor] = None,
     is_causal: bool = False,
   ) -> torch.Tensor:
@@ -451,7 +448,6 @@ class EncoderBlock(torch.nn.Module):
       query=h,
       key=h,
       value=h,
-      key_padding_mask=key_padding_mask,
       attn_mask=attn_mask,
       is_causal=is_causal,
     )
@@ -482,11 +478,8 @@ class AutoregressiveTransformer(torch.nn.Module):
   Autoregressive transformer decoder.
   """
 
-  def __init__(
-    self, config: AutoregressiveTransformerConfig, vocab_size: int, pad_token: Optional[int] = None
-  ):
+  def __init__(self, config: AutoregressiveTransformerConfig, vocab_size: int):
     super().__init__()
-    self.pad_token = pad_token
     self.embedding = torch.nn.Embedding(vocab_size, config.embedding_dims)
     self.positional_encoding = PositionalEncoding(config.positional_encoding)
     self.encoder_blocks = torch.nn.ModuleList(
@@ -501,11 +494,6 @@ class AutoregressiveTransformer(torch.nn.Module):
     x: (batch_size, num_tokens) of integers
     output: (batch_size, num_tokens, vocab_size)
     """
-    # mask out the padding tokens
-    if self.pad_token is not None:
-      key_padding_mask = torch.where(x == self.pad_token, float("-inf"), 0.0)
-    else:
-      key_padding_mask = None
     # (batch_size, num_tokens, embedding_dims)
     x = self.embedding(x)
     x = self.positional_encoding(x)
@@ -514,9 +502,7 @@ class AutoregressiveTransformer(torch.nn.Module):
       x.size(1), device=x.device, dtype=x.dtype
     )
     for encoder_block in self.encoder_blocks:
-      x = encoder_block(
-        x, key_padding_mask=key_padding_mask, attn_mask=attn_mask, is_causal=True
-      )
+      x = encoder_block(x, attn_mask=attn_mask, is_causal=True)
     x = self.output_projection(self.final_norm(x))
     return x
 

@@ -1,4 +1,4 @@
-from MLBean.data.dataset import TextDataset
+from MLBean.data.token_dataset import TokenDataset
 from MLBean.modules.model_and_loss import (
   ModelAndOffsetLoss,
   LoopedModelAndOffsetLoss,
@@ -13,7 +13,7 @@ from MLBean.modules.looped_transformer import LoopedTransformer
 from MLBean.projects.transformers.all_config import AllConfig
 
 
-def build_model_and_loss(config: AllConfig, dataset: TextDataset) -> LossModelWrapper:
+def build_model_and_loss(config: AllConfig, dataset: TokenDataset) -> LossModelWrapper:
   if config.model.rotary is not None:
     return ModelAndOffsetLoss(
       model=RotaryTransformer(
@@ -26,7 +26,6 @@ def build_model_and_loss(config: AllConfig, dataset: TextDataset) -> LossModelWr
       model=AutoregressiveTransformer(
         config=config.model.basic,
         vocab_size=dataset.vocab_size,
-        pad_token=dataset.pad_token,
       ),
     )
   elif config.model.looped is not None:

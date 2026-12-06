@@ -14,49 +14,17 @@ class LossModelWrapper(ABC, torch.nn.Module):
     pass
 
 
-class ModelAndLoss(LossModelWrapper):
-  def __init__(self, *, model: torch.nn.Module):
-    super().__init__()
-    self._model = model
-    self.loss = torch.nn.CrossEntropyLoss()
-
-  @property
-  def model(self):
-    return self._model
-
-  def forward(self, x: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
-    """
-    x:
-      {
-        "inputs": (batch_size, sequence_length),
-        "labels": (batch_size, sequence_length),
-      }
-    Returns:
-      {
-        "logits": (batch_size, sequence_length, char_vocab_size),
-        "loss": torch.Tensor,
-        "labels": torch.Tensor,
-      }
-    """
-    output = self._model(x)
-    # logits: (batch_size, sequence_length, char_vocab_size)
-    logits = output["logits"]
-    # squash first 2 dimensions
-    y = logits.reshape(-1, logits.size(-1))
-    labels = x["labels"]
-    loss = self.loss(y, labels.flatten())
-    return {"loss": loss, "labels": labels, **output}
-
-
 class ModelAndOffsetLoss(LossModelWrapper):
   def __init__(self, *, model: torch.nn.Module, offset: int = 1):
     """
     Args:
       model: torch.nn.Module where input is tokens: (batch_size, sequence_length)
-             and output is logits: (batch_size, sequence_length, char_vocab_size)
-      offset: int, how many characters ahead to predict, default 1
+             and output is logits: (batch_size, sequence_length, vocab_size)
+      offset: int, how many tokens ahead to predict, default 1
     """
     super().__init__()
+    if offset < 1:
+      raise ValueError(f"offset must be >= 1, got {offset}")
     self._model = model
     self.loss = torch.nn.CrossEntropyLoss()
     self.offset = offset
@@ -73,6 +41,8 @@ class ModelAndOffsetLoss(LossModelWrapper):
       MLBean.training.trainer.Trainer
     "labels" is optional, but many metrics require it
     """
+    if x.size(1) <= self.offset:
+      raise ValueError(f"sequence length ({x.size(1)}) must be > offset ({self.offset})")
 
     inputs = x[:, : -self.offset]
     labels = x[:, self.offset :]
@@ -89,11 +59,13 @@ class LoopedModelAndOffsetLoss(LossModelWrapper):
     """
     Args:
       model: torch.nn.Module where input is tokens: (batch_size, sequence_length)
-        and output is list of logits: K x (batch_size, sequence_length, char_vocab_size)
-      offset: int, how many characters ahead to predict, default 1
+        and output is list of logits: K x (batch_size, sequence_length, vocab_size)
+      offset: int, how many tokens ahead to predict, default 1
       decay: float, how much to decay the loss by for each older loop output
     """
     super().__init__()
+    if offset < 1:
+      raise ValueError(f"offset must be >= 1, got {offset}")
     self._model = model
     self.loss = torch.nn.CrossEntropyLoss()
     self.offset = offset
@@ -112,6 +84,8 @@ class LoopedModelAndOffsetLoss(LossModelWrapper):
       MLBean.training.trainer.Trainer
     "labels" is optional, but many metrics require it
     """
+    if x.size(1) <= self.offset:
+      raise ValueError(f"sequence length ({x.size(1)}) must be > offset ({self.offset})")
 
     inputs = x[:, : -self.offset]
     labels = x[:, self.offset :]
