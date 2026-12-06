@@ -8,11 +8,21 @@ import pathlib
 from typing import Any, Dict, Iterator, List, Tuple, Union
 
 import numpy as np
+import pydantic
 import torch
 
+from MLBean.configs.config_base import BaseConfig
 from MLBean.util.pretokenize import read_shard
 
 PathLike = Union[str, pathlib.Path]
+
+
+class TokenDatasetConfig(BaseConfig):
+  source: str = "~/prepared_data/char"
+  batch_size: int = pydantic.Field(ge=1)
+  seq_len: int = pydantic.Field(ge=1)
+  start_token: int = pydantic.Field(default=0, ge=0)
+
 
 # Large prime used as a multiplicative stride. For each file we take it mod N_file and
 # bump until coprime so i |-> (i * K) % N_file permutes {0..N_file-1}.
@@ -77,6 +87,15 @@ class TokenDataset(torch.utils.data.IterableDataset):
     if total_sequences == 0:
       raise ValueError(f"No usable sequences of length {self.seq_len} in {metadata_path}")
     self._usable_tokens = total_sequences * self.seq_len
+
+  @classmethod
+  def from_config(cls, config: TokenDatasetConfig) -> TokenDataset:
+    return cls(
+      batch_size=config.batch_size,
+      seq_len=config.seq_len,
+      source=config.source,
+      start_token=config.start_token,
+    )
 
   def state_dict(self) -> Dict[str, Any]:
     return {"tokens_consumed": self._tokens_consumed}

@@ -1,4 +1,4 @@
-from typing import Iterable
+from typing import Dict, Iterable
 
 try:
   from typing import Self
@@ -8,8 +8,6 @@ except ImportError:
 import torch
 from torcheval.metrics import Metric
 
-from MLBean.data.batch_base import DictionaryBatch
-
 
 class TopKAccuracy(Metric):
   def __init__(self, *, k: int = 1, **kwargs):
@@ -18,7 +16,7 @@ class TopKAccuracy(Metric):
     self._add_state("num_correct", default=torch.tensor(0, dtype=torch.float, device=self.device))
     self._add_state("num_total", default=torch.tensor(0, dtype=torch.float, device=self.device))
 
-  def update(self, preds: DictionaryBatch):
+  def update(self, preds: Dict[str, torch.Tensor]):
     y = preds["logits"]
     labels = preds["labels"]
     y = y.reshape(-1, y.size(-1))
@@ -46,7 +44,7 @@ class Loss(Metric):
     self._add_state("cumulative", default=torch.tensor(0, dtype=torch.float, device=self.device))
     self._add_state("count", default=torch.tensor(0, dtype=torch.float, device=self.device))
 
-  def update(self, preds: DictionaryBatch):
+  def update(self, preds: Dict[str, torch.Tensor]):
     loss = preds["loss"]
     self.cumulative += loss
     self.count += 1

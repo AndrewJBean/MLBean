@@ -6,7 +6,7 @@ from typing import Any, Dict
 
 import torch
 
-from MLBean.data.dataset import TextDataset
+from MLBean.data.token_dataset import TokenDataset
 from MLBean.modules.model_and_loss import LossModelWrapper
 from MLBean.projects.transformers.all_config import (
   AllConfig,
@@ -31,10 +31,10 @@ class TransformersExperiment(Experiment):
     super().__init__(config)
     self.config = config
 
-  def build_dataset(self) -> TextDataset:
-    return TextDataset.from_config(self.config.dataset_train)
+  def build_dataset(self) -> TokenDataset:
+    return TokenDataset.from_config(self.config.dataset_train)
 
-  def build_objective(self, dataset: TextDataset) -> LossModelWrapper:
+  def build_objective(self, dataset: TokenDataset) -> LossModelWrapper:
     return build_model_and_loss(self.config, dataset)
 
   def build_metrics(self) -> Dict[str, Any]:
