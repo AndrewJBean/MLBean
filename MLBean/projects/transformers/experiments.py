@@ -31,9 +31,7 @@ class TransformersExperiment(Experiment):
     super().__init__(config)
     self.config = config
 
-  def build_dataset(self, start_step: int = 0) -> TextDataset:
-    # TextDataset has no deterministic resume; start_step is ignored for now.
-    del start_step
+  def build_dataset(self) -> TextDataset:
     return TextDataset.from_config(self.config.dataset_train)
 
   def build_objective(self, dataset: TextDataset) -> LossModelWrapper:

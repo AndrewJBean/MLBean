@@ -29,13 +29,10 @@ class Experiment(ABC):
     """Defaults used to start the resolve ladder (before run-dir JSON / CLI)."""
 
   @abstractmethod
-  def build_dataset(self, start_step: int = 0) -> Any:
+  def build_dataset(self) -> Any:
     """
-    Train dataset (and optionally stash eval dataset on self if needed).
-
-    ``start_step`` is the checkpoint step already completed (0 if none). Datasets
-    that support deterministic resume (e.g. TokenDataset) should skip that many
-    batches; others may ignore it.
+    Train dataset (may optionally implement state_dict/load_state_dict for
+    checkpoint-aligned resume).
     """
 
   @abstractmethod

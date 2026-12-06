@@ -11,7 +11,6 @@ from MLBean.configs.config_base import BaseConfig
 from MLBean.modules.model_and_loss import LossModelWrapper
 from MLBean.projects.transformers.all_config import get_rotary_all_config
 from MLBean.projects.transformers.experiments import Reinject, Rotary
-from MLBean.training.checkpointing import save_checkpoint
 from MLBean.training.config_overrides import (
   apply_override,
   find_unique_path,
@@ -34,9 +33,9 @@ from MLBean.train import (
   parse_args,
   resolve_config,
   resolve_experiment_ref,
-  resolve_start_step,
 )
-from MLBean.training.trainer import CheckpointingConfig, TrainerConfig
+from MLBean.training.metrics import Loss
+from MLBean.training.trainer import CheckpointingConfig, EvalConfig, TrainerConfig
 
 
 class _LeafConfig(BaseConfig):
@@ -68,14 +67,27 @@ class _TinyObjective(LossModelWrapper):
 
 
 class _TinyDataset(torch.utils.data.IterableDataset):
+  def __init__(self, log: List[int]):
+    self.batches_consumed = 0
+    self.log = log
+
+  def state_dict(self) -> Dict[str, int]:
+    return {"batches_consumed": self.batches_consumed}
+
+  def load_state_dict(self, state: Dict[str, int]) -> None:
+    self.batches_consumed = int(state["batches_consumed"])
+
   def __iter__(self):
     while True:
-      yield torch.ones(2, 4, dtype=torch.float32)
+      idx = self.batches_consumed
+      self.batches_consumed += 1
+      self.log.append(idx)
+      yield torch.full((2, 4), float(idx + 1), dtype=torch.float32)
 
 
 class _TinyExperiment(Experiment):
   config: _TinyConfig
-  seen_start_steps: List[int] = []
+  yielded_batches: List[int] = []
 
   def __init__(self, config: _TinyConfig):
     super().__init__(config)
@@ -85,26 +97,26 @@ class _TinyExperiment(Experiment):
   def get_default_config(cls) -> _TinyConfig:
     return _TinyConfig(
       training=TrainerConfig(
-        num_steps=2,
+        num_steps=3,
         log_interval=1,
+        eval=EvalConfig(interval=2, steps=3),
         checkpointing=CheckpointingConfig(interval=2),
       ),
       lr=0.01,
     )
 
-  def build_dataset(self, start_step: int = 0) -> _TinyDataset:
-    type(self).seen_start_steps.append(start_step)
-    return _TinyDataset()
+  def build_dataset(self) -> _TinyDataset:
+    return _TinyDataset(type(self).yielded_batches)
 
   def build_objective(self, dataset: _TinyDataset) -> LossModelWrapper:
     del dataset
     return _TinyObjective()
 
   def build_metrics(self) -> Dict[str, object]:
-    return {}
+    return {"loss": Loss()}
 
   def build_optimizer(self, params) -> torch.optim.Optimizer:
-    return torch.optim.SGD(params, lr=self.config.lr)
+    return torch.optim.AdamW(params, lr=self.config.lr)
 
   def get_trainer_config(self) -> TrainerConfig:
     return self.config.training
@@ -223,35 +235,10 @@ class TestRunDirAndTrainResolve(unittest.TestCase):
       self.assertEqual(resumed.training.num_steps, 123)
       self.assertEqual(resumed.optimizer.adamw.lr, 0.005)
 
-  def test_resolve_start_step_respects_checkpointing_config(self):
-    with tempfile.TemporaryDirectory() as tmp:
-      run_dir = Path(tmp) / "run"
-      custom_dir = Path(tmp) / "custom_chkpts"
-      run_dir.mkdir()
-      custom_dir.mkdir()
-      dummy = torch.nn.Linear(2, 2)
-      save_checkpoint(dummy, step=50, checkpoint_dir=str(run_dir))
-      save_checkpoint(dummy, step=80, checkpoint_dir=str(custom_dir))
-
-      cfg_disabled = TrainerConfig(num_steps=100, log_interval=10, checkpointing=None)
-      self.assertEqual(resolve_start_step(cfg_disabled, run_dir), 0)
-
-      cfg_default_dir = TrainerConfig(
-        num_steps=100, log_interval=10, checkpointing=CheckpointingConfig(interval=10)
-      )
-      self.assertEqual(resolve_start_step(cfg_default_dir, run_dir), 50)
-
-      cfg_custom_dir = TrainerConfig(
-        num_steps=100,
-        log_interval=10,
-        checkpointing=CheckpointingConfig(interval=10, directory=str(custom_dir)),
-      )
-      self.assertEqual(resolve_start_step(cfg_custom_dir, run_dir), 80)
-
   def test_train_main_smoke_new_resume_and_validation(self):
     ref = "MLBean.training.test_config_overrides:_TinyExperiment"
     exp_cls = import_experiment_class(ref)
-    exp_cls.seen_start_steps.clear()
+    exp_cls.yielded_batches.clear()
     cwd_before = os.getcwd()
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -261,28 +248,48 @@ class TestRunDirAndTrainResolve(unittest.TestCase):
         train_main([ref, f"--dir={bad_dir}", "--nonexistent=1"])
       self.assertFalse(bad_dir.exists())
 
-      # New run: 2 steps + checkpoint at step 2.
+      # New run: 3 steps (interval=2 -> periodic ckpt at 2 + final ckpt at 3).
+      # Eval at step 2 consumes 3 extra batches from shared iterator -> 6 total.
       run_dir = Path(tmp) / "tiny_run"
       train_main([ref, f"--dir={run_dir}", "--lr=0.05"])
       self.assertEqual(os.getcwd(), cwd_before)
       self.assertTrue(experiment_ref_path(run_dir).is_file())
       self.assertTrue(experiment_json_path(run_dir).is_file())
       self.assertTrue((run_dir / "checkpoint_0000000002.pt").is_file())
+      self.assertTrue((run_dir / "checkpoint_0000000003.pt").is_file())
       self.assertTrue((run_dir / "metrics.jsonl").is_file())
-      self.assertEqual(exp_cls.seen_start_steps, [0])
+      self.assertEqual(exp_cls.yielded_batches, [0, 1, 2, 3, 4, 5])
+
+      ckpt3 = torch.load(
+        run_dir / "checkpoint_0000000003.pt", map_location="cpu", weights_only=True
+      )
+      self.assertEqual(ckpt3["step"], 3)
+      self.assertEqual(ckpt3["dataset"], {"batches_consumed": 6})
+      self.assertTrue(ckpt3["optimizer"]["state"])
+      self.assertEqual(int(ckpt3["optimizer"]["state"][0]["step"].item()), 3)
 
       saved = load_experiment_config(run_dir, _TinyConfig)
       self.assertEqual(saved.lr, 0.05)
-      self.assertEqual(saved.training.num_steps, 2)
+      self.assertEqual(saved.training.num_steps, 3)
 
-      # Resume with --dir only and bump num_steps to 4.
-      train_main([f"--dir={run_dir}", "--num_steps=4"])
+      # Resume with --dir only and bump num_steps to 5:
+      # step 4 (batch 6) + eval at step 4 (batches 7, 8, 9) + step 5 (batch 10).
+      train_main([f"--dir={run_dir}", "--num_steps=5"])
       self.assertEqual(os.getcwd(), cwd_before)
-      self.assertEqual(exp_cls.seen_start_steps, [0, 2])
+      self.assertEqual(exp_cls.yielded_batches, list(range(11)))
       self.assertTrue((run_dir / "checkpoint_0000000004.pt").is_file())
+      self.assertTrue((run_dir / "checkpoint_0000000005.pt").is_file())
+
+      ckpt5 = torch.load(
+        run_dir / "checkpoint_0000000005.pt", map_location="cpu", weights_only=True
+      )
+      self.assertEqual(ckpt5["step"], 5)
+      self.assertEqual(ckpt5["dataset"], {"batches_consumed": 11})
+      self.assertEqual(int(ckpt5["optimizer"]["state"][0]["step"].item()), 5)
+
       resumed_cfg = load_experiment_config(run_dir, _TinyConfig)
       self.assertEqual(resumed_cfg.lr, 0.05)
-      self.assertEqual(resumed_cfg.training.num_steps, 4)
+      self.assertEqual(resumed_cfg.training.num_steps, 5)
 
 
 if __name__ == "__main__":

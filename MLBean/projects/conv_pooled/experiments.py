@@ -27,9 +27,7 @@ class ConvPooled(Experiment):
   def get_default_config(cls) -> AllConfig:
     return get_basic_all_config()
 
-  def build_dataset(self, start_step: int = 0) -> TextPredictionDataset:
-    # TextPredictionDataset has no deterministic resume; start_step is ignored.
-    del start_step
+  def build_dataset(self) -> TextPredictionDataset:
     return TextPredictionDataset.from_config(self.config.dataset_train)
 
   def build_objective(self, dataset: TextPredictionDataset) -> ModelAndLoss:

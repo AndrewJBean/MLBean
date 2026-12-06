@@ -1,6 +1,7 @@
-from typing import Optional
-import pathlib
 from dataclasses import dataclass
+import pathlib
+from typing import Any, Dict, Optional, Union
+
 import torch
 
 
@@ -28,7 +29,9 @@ def path_to_step(path: pathlib.Path) -> int:
   return int(trimmed[pos + 1 :])
 
 
-def get_checkpoint_info(chkpt_dir: str, step: Optional[int] = None) -> Optional[CheckpointInfo]:
+def get_checkpoint_info(
+  chkpt_dir: Union[str, pathlib.Path], step: Optional[int] = None
+) -> Optional[CheckpointInfo]:
   chkpt_dir = pathlib.Path(chkpt_dir)
   checkpoints = list(chkpt_dir.glob("*.pt"))
   if len(checkpoints) == 0:
@@ -43,39 +46,55 @@ def get_checkpoint_info(chkpt_dir: str, step: Optional[int] = None) -> Optional[
   return CheckpointInfo(step=max_step, path=max_path)
 
 
-def save_checkpoint(model: torch.nn.Module, step: int, checkpoint_dir: str):
+def save_checkpoint(
+  *,
+  model: torch.nn.Module,
+  optimizer: torch.optim.Optimizer,
+  step: int,
+  checkpoint_dir: Union[str, pathlib.Path],
+  dataset: Any = None,
+) -> pathlib.Path:
   dest = pathlib.Path(checkpoint_dir) / f"checkpoint_{step:010d}.pt"
-  print(f"Saving checkpoint to {dest} ...... ", end="")
-  torch.save(model.state_dict(), dest)
+  payload: Dict[str, Any] = {
+    "step": step,
+    "model": model.state_dict(),
+    "optimizer": optimizer.state_dict(),
+  }
+  if dataset is not None and hasattr(dataset, "state_dict"):
+    payload["dataset"] = dataset.state_dict()
+  print(f"Saving checkpoint to {dest} ...... ", end="", flush=True)
+  tmp = dest.with_suffix(".pt.tmp")
+  torch.save(payload, tmp)
+  tmp.replace(dest)
   print("done")
+  return dest
 
 
 def restore_checkpoint(
-  model: torch.nn.Module, checkpoint_dir: str, step: Optional[int] = None
+  *,
+  model: torch.nn.Module,
+  checkpoint_dir: Union[str, pathlib.Path],
+  optimizer: Optional[torch.optim.Optimizer] = None,
+  dataset: Any = None,
+  step: Optional[int] = None,
+  map_location: Optional[Union[str, torch.device]] = None,
 ) -> int:
   """
-  Restore the model from the latest checkpoint in the given directory.
-  If step is provided, restore the model from the checkpoint with the given step.
+  Restore model (and optionally optimizer and stateful dataset) from the latest
+  checkpoint in the given directory, or from a specific step if provided.
 
-  Returns the step number of the checkpoint restored.
-
-  If no checkpoint is found, returns 0.
-
-  Args:
-    model: The model to restore the checkpoint to
-    checkpoint_dir: The directory to load the checkpoint from
-    step: The step number of the checkpoint to restore.
-          If None (default), restore the latest checkpoint
-
-  Returns:
-    The step number of the checkpoint, or 0 if no checkpoint is found
+  Returns the step number restored, or 0 if no checkpoint is found.
   """
 
   checkpoint_info = get_checkpoint_info(checkpoint_dir, step)
   if checkpoint_info is None:
     return 0
-  latest_checkpoint = checkpoint_info.step
   checkpoint_path = checkpoint_info.path
   print(f"Restoring checkpoint from {checkpoint_path}")
-  model.load_state_dict(torch.load(checkpoint_path, weights_only=True))
-  return latest_checkpoint
+  payload = torch.load(checkpoint_path, map_location=map_location, weights_only=True)
+  model.load_state_dict(payload["model"])
+  if optimizer is not None:
+    optimizer.load_state_dict(payload["optimizer"])
+  if dataset is not None and "dataset" in payload and hasattr(dataset, "load_state_dict"):
+    dataset.load_state_dict(payload["dataset"])
+  return int(payload["step"])

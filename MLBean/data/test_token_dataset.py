@@ -53,13 +53,30 @@ class TestTokenDataset(unittest.TestCase):
       self.assertTrue(torch_equal(batch[0], expected0))
       self.assertTrue(torch_equal(batch[1], expected1))
 
-      # start=1 skips the first batch (sequences i=0,1), so first yield is i=2,3.
-      ds_start = TokenDataset(batch_size=2, seq_len=seq_len, source=root, start=1)
+      # start_token=8 skips the first 2 sequences (i=0,1), so first yield is i=2,3.
+      ds_start = TokenDataset(batch_size=2, seq_len=seq_len, source=root, start_token=2 * seq_len)
       batch1 = next(iter(ds_start))
       expected2 = torch_row(tokens, (2 * k) % n, seq_len)
       expected3 = torch_row(tokens, (3 * k) % n, seq_len)
       self.assertTrue(torch_equal(batch1[0], expected2))
       self.assertTrue(torch_equal(batch1[1], expected3))
+
+      # state_dict / load_state_dict resumes the exact sequence stream across epoch wrap.
+      ds_full = TokenDataset(batch_size=2, seq_len=seq_len, source=root)
+      it_full = iter(ds_full)
+      seen = [next(it_full) for _ in range(4)]
+      state = ds_full.state_dict()
+      self.assertEqual(state, {"tokens_consumed": 8 * seq_len})
+      tail_expected = [next(it_full) for _ in range(3)]  # wraps past 10 sequences
+
+      ds_resumed = TokenDataset(batch_size=2, seq_len=seq_len, source=root)
+      ds_resumed.load_state_dict(state)
+      it_resumed = iter(ds_resumed)
+      tail_actual = [next(it_resumed) for _ in range(3)]
+      self.assertEqual(len(seen), 4)
+      for expected, actual in zip(tail_expected, tail_actual):
+        self.assertTrue(torch_equal(actual, expected.numpy()))
+      self.assertEqual(ds_resumed.state_dict(), {"tokens_consumed": 14 * seq_len})
 
 
 def torch_row(tokens: np.ndarray, seq_idx: int, seq_len: int) -> np.ndarray:
