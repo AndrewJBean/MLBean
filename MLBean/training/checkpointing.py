@@ -1,8 +1,11 @@
 from dataclasses import dataclass
+import json
 import pathlib
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 
 import torch
+
+CHECKPOINT_SCHEMA_FILE = "checkpoint_schema.json"
 
 
 @dataclass
@@ -46,6 +49,95 @@ def get_checkpoint_info(
   return CheckpointInfo(step=max_step, path=max_path)
 
 
+def _describe_value(val: Any) -> Any:
+  if isinstance(val, torch.Tensor):
+    return {"shape": list(val.shape), "dtype": str(val.dtype)}
+  if isinstance(val, dict):
+    return {str(k): _describe_value(v) for k, v in val.items()}
+  if isinstance(val, (list, tuple)):
+    return [_describe_value(v) for v in val]
+  return type(val).__name__
+
+
+def _describe_optimizer(opt_state: Dict[str, Any]) -> Dict[str, Any]:
+  param_groups = opt_state.get("param_groups", [])
+  group_keys: List[str] = []
+  for group in param_groups:
+    for key in group:
+      if key != "params" and key not in group_keys:
+        group_keys.append(key)
+
+  state_summary: Dict[str, Dict[str, Any]] = {}
+  for param_state in opt_state.get("state", {}).values():
+    for key, val in param_state.items():
+      if isinstance(val, torch.Tensor):
+        entry = state_summary.setdefault(key, {"count": 0, "numel": 0, "dtypes": set()})
+        entry["count"] += 1
+        entry["numel"] += val.numel()
+        entry["dtypes"].add(str(val.dtype))
+      else:
+        entry = state_summary.setdefault(key, {"count": 0, "types": set()})
+        entry["count"] += 1
+        entry["types"].add(type(val).__name__)
+
+  state_tensors: Dict[str, Dict[str, Any]] = {}
+  for key, entry in state_summary.items():
+    if "dtypes" in entry:
+      state_tensors[key] = {
+        "count": entry["count"],
+        "numel": entry["numel"],
+        "dtypes": sorted(entry["dtypes"]),
+      }
+    else:
+      state_tensors[key] = {
+        "count": entry["count"],
+        "types": sorted(entry["types"]),
+      }
+
+  return {
+    "num_param_groups": len(param_groups),
+    "param_group_keys": group_keys,
+    "state_tensors": state_tensors,
+  }
+
+
+def checkpoint_schema(payload: Dict[str, Any]) -> Dict[str, Any]:
+  """Build a static, step-independent schema describing a checkpoint payload."""
+  model_state = payload["model"]
+  tensors = {
+    name: {"shape": list(t.shape), "dtype": str(t.dtype)}
+    for name, t in model_state.items()
+    if isinstance(t, torch.Tensor)
+  }
+  num_params = sum(t.numel() for t in model_state.values() if isinstance(t, torch.Tensor))
+  schema: Dict[str, Any] = {
+    "step": type(payload["step"]).__name__,
+    "model": {
+      "num_tensors": len(tensors),
+      "num_params": num_params,
+      "tensors": tensors,
+    },
+    "optimizer": _describe_optimizer(payload["optimizer"]),
+  }
+  if "dataset" in payload:
+    schema["dataset"] = _describe_value(payload["dataset"])
+  return schema
+
+
+def maybe_write_checkpoint_schema(
+  checkpoint_dir: Union[str, pathlib.Path], payload: Dict[str, Any]
+) -> None:
+  """Write checkpoint_schema.json once per checkpoint directory."""
+  schema_path = pathlib.Path(checkpoint_dir) / CHECKPOINT_SCHEMA_FILE
+  if schema_path.exists():
+    return
+  tmp = schema_path.with_suffix(".json.tmp")
+  with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(checkpoint_schema(payload), f, indent=2)
+    f.write("\n")
+  tmp.replace(schema_path)
+
+
 def save_checkpoint(
   *,
   model: torch.nn.Module,
@@ -66,6 +158,7 @@ def save_checkpoint(
   tmp = dest.with_suffix(".pt.tmp")
   torch.save(payload, tmp)
   tmp.replace(dest)
+  maybe_write_checkpoint_schema(checkpoint_dir, payload)
   print("done")
   return dest
 

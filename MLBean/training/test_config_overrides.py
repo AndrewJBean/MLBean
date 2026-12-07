@@ -257,6 +257,18 @@ class TestRunDirAndTrainResolve(unittest.TestCase):
       self.assertTrue(experiment_json_path(run_dir).is_file())
       self.assertTrue((run_dir / "checkpoint_0000000002.pt").is_file())
       self.assertTrue((run_dir / "checkpoint_0000000003.pt").is_file())
+      schema_path = run_dir / "checkpoint_schema.json"
+      self.assertTrue(schema_path.is_file())
+      schema = json.loads(schema_path.read_text(encoding="utf-8"))
+      self.assertEqual(schema["step"], "int")
+      self.assertEqual(schema["dataset"], {"batches_consumed": "int"})
+      self.assertEqual(schema["model"]["num_params"], 10)
+      self.assertEqual(
+        schema["model"]["tensors"]["_model.weight"],
+        {"shape": [2, 4], "dtype": "torch.float32"},
+      )
+      self.assertIn("exp_avg", schema["optimizer"]["state_tensors"])
+      schema_mtime = schema_path.stat().st_mtime_ns
       self.assertTrue((run_dir / "metrics.jsonl").is_file())
       self.assertEqual(exp_cls.yielded_batches, [0, 1, 2, 3, 4, 5])
 
@@ -279,6 +291,7 @@ class TestRunDirAndTrainResolve(unittest.TestCase):
       self.assertEqual(exp_cls.yielded_batches, list(range(11)))
       self.assertTrue((run_dir / "checkpoint_0000000004.pt").is_file())
       self.assertTrue((run_dir / "checkpoint_0000000005.pt").is_file())
+      self.assertEqual(schema_path.stat().st_mtime_ns, schema_mtime)
 
       ckpt5 = torch.load(
         run_dir / "checkpoint_0000000005.pt", map_location="cpu", weights_only=True

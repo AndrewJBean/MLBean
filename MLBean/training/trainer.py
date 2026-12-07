@@ -1,6 +1,8 @@
 import datetime
 import json
 import pathlib
+import signal
+import threading
 from typing import Any, Dict, Iterator, Optional, Union
 
 import torch
@@ -87,44 +89,74 @@ class Trainer:
     train_steps_count = 0
     last_step = steps_already_done
     last_saved_step = steps_already_done
-    for step in range(1 + steps_already_done, 1 + self.num_steps):
-      start_time = datetime.datetime.now()
-      x = next(ds_iter)
-      loss = self.train_step(x)
-      loss_accum += loss.item()
-      loss_count += 1
-      train_steps_count += 1
-      train_time_accum += datetime.datetime.now() - start_time
+    stop_requested = False
 
-      if step % self.log_interval == 0:
-        steps_per_sec = train_steps_count / train_time_accum.total_seconds()
-        avg_loss = loss_accum / loss_count
-        ts = datetime.datetime.now()
-        metrics = {
-          "step": step,
-          "steps_per_sec": steps_per_sec,
-          "ts": ts.timestamp(),
-          "loss": avg_loss,
-        }
-        self.log_metrics({"split": "train", "metrics": metrics})
+    def _handle_stop(sig, frame):
+      nonlocal stop_requested
+      if stop_requested:
+        signal.default_int_handler(sig, frame)
+      stop_requested = True
+      if self.config.checkpointing is not None:
         print(
-          f"train: Step={step}, "
-          f"ts={ts.isoformat()}, "
-          f"Steps/s={steps_per_sec:.2f}, "
-          f"Loss={avg_loss}"
+          "\nInterrupt received; finishing current step and saving checkpoint "
+          "(Ctrl-C again to exit immediately)...",
+          flush=True,
         )
-        train_time_accum = datetime.timedelta(0)
-        train_steps_count = 0
-        loss_accum = 0.0
-        loss_count = 0
+      else:
+        print(
+          "\nInterrupt received; finishing current step (Ctrl-C again to exit immediately)...",
+          flush=True,
+        )
 
-      if self.maybe_save_checkpoint(step, dataset):
-        last_saved_step = step
-      self.maybe_eval(step, eval_ds_iter)
-      last_step = step
+    prev_handlers: Dict[int, Any] = {}
+    if threading.current_thread() is threading.main_thread():
+      for sig in (signal.SIGINT, signal.SIGTERM):
+        prev_handlers[sig] = signal.signal(sig, _handle_stop)
 
-    if self.config.checkpointing is not None and last_step > last_saved_step:
-      self.save_checkpoint(last_step, dataset)
+    try:
+      for step in range(1 + steps_already_done, 1 + self.num_steps):
+        start_time = datetime.datetime.now()
+        x = next(ds_iter)
+        loss = self.train_step(x)
+        loss_accum += loss.item()
+        loss_count += 1
+        train_steps_count += 1
+        train_time_accum += datetime.datetime.now() - start_time
+
+        if step % self.log_interval == 0:
+          steps_per_sec = train_steps_count / train_time_accum.total_seconds()
+          avg_loss = loss_accum / loss_count
+          ts = datetime.datetime.now()
+          metrics = {
+            "step": step,
+            "steps_per_sec": steps_per_sec,
+            "ts": ts.timestamp(),
+            "loss": avg_loss,
+          }
+          self.log_metrics({"split": "train", "metrics": metrics})
+          print(
+            f"train: Step={step}, "
+            f"ts={ts.isoformat()}, "
+            f"Steps/s={steps_per_sec:.2f}, "
+            f"Loss={avg_loss}"
+          )
+          train_time_accum = datetime.timedelta(0)
+          train_steps_count = 0
+          loss_accum = 0.0
+          loss_count = 0
+
+        if self.maybe_save_checkpoint(step, dataset):
+          last_saved_step = step
+        last_step = step
+        if stop_requested:
+          break
+        self.maybe_eval(step, eval_ds_iter)
+
+      if self.config.checkpointing is not None and last_step > last_saved_step:
+        self.save_checkpoint(last_step, dataset)
+    finally:
+      for sig, prev in prev_handlers.items():
+        signal.signal(sig, prev)
 
   def maybe_eval(self, step: int, ds_iter: Iterator[Any]):
     if self.config.eval is None or not self.metrics or step % self.config.eval.interval != 0:

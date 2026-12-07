@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import pathlib
-import signal
 import sys
 from typing import List, Optional, Tuple, Type
 
@@ -159,11 +158,9 @@ def main(argv: Optional[List[str]] = None) -> None:
   trainer.train(dataset)
 
 
-def _signal_handler(sig, frame):
-  print("\nKeyboardInterrupt, exiting...")
-  sys.exit(0)
-
-
 if __name__ == "__main__":
-  signal.signal(signal.SIGINT, _signal_handler)
-  main()
+  try:
+    main()
+  except KeyboardInterrupt:
+    print("\nKeyboardInterrupt, exiting...")
+    sys.exit(0)
